@@ -54,6 +54,7 @@ function unlockedApp(
   } = {}
 ) {
   const calls = over.calls ?? [];
+  const copied: string[] = [];
   let readsFail = false;
   let rows = over.rows ?? ROWS;
   const admin = createAdminSession({
@@ -115,13 +116,15 @@ function unlockedApp(
     getJson: async () => ({}),
     ...noDash,
     ...noAdmin(),
-    admin
+    admin,
+    copy: (text) => copied.push(text)
   };
   const [columns, rowsN] = over.size ?? [120, 40];
   const { App } = createApp({ theme: marathon, modules: [keysModule(deps)], band: true });
   const r = render(<App columns={columns} rows={rowsN} />);
   return {
     ...r,
+    copied,
     admin,
     calls,
     setRows: (next: AdminKeyRow[]) => {
@@ -606,6 +609,9 @@ describe('review and apply', () => {
     expect(app.frame()).toContain('inv_SECRET');
     expect(app.frame()).not.toContain('RAWCODE');
     expect(app.frame()).toContain('paste into substrate federate join');
+    // The token goes to the clipboard whole, so nobody has to select wrapped lines.
+    expect(app.copied).toEqual(['inv_SECRET']);
+    expect(app.frame()).toContain('sent to the clipboard');
     await type(app, ESC);
     await tick(20);
     expect(app.frame()).not.toContain('inv_SECRET');
@@ -828,8 +834,11 @@ describe('review gestures and size', () => {
     const panel = lines.slice(lines.findIndex((l) => l.includes('· review')));
     expect(panel.every((l) => [...l].length <= 80)).toBe(true);
     const joined = lines
-      .filter((l) => /^\s*(code|\|) /.test(l))
-      .map((l) => l.replace(/^\s*(code|\|) /, '').trimEnd())
+      .slice(
+        lines.findIndex((l) => l.includes('join token:')) + 1,
+        lines.findIndex((l) => l.includes('sent to the clipboard'))
+      )
+      .map((l) => l.trim())
       .join('');
     expect(joined).toBe(code);
     app.unmount();
@@ -1051,6 +1060,12 @@ describe('wrapCode', () => {
     const code = '😀'.repeat(10);
     const lines = wrapCode(code, 12);
     for (const l of lines) expect(l).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
-    expect(lines.map((l) => l.replace(/^ {2}(code|\|) /, '')).join('')).toBe(code);
+    expect(lines.map((l) => l.trim()).join('')).toBe(code);
+  });
+
+  it('puts nothing but indent beside the code, so a selection copies only the code', () => {
+    const lines = wrapCode('abcdefghijklmnop', 10);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.join('\n').replace(/\s/g, '')).toBe('abcdefghijklmnop');
   });
 });

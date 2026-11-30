@@ -33,6 +33,8 @@ export interface TuiDeps {
   readonly agentAuthorization: (() => string) | null;
   /** GET /substrate/v1/_system/keys as the AGENT identity (403 unless its grant confers admin). `all` includes revoked keys. */
   keys(signal?: AbortSignal, filter?: 'active' | 'all'): Promise<AdminKeyRow[]>;
+  /** Hands text to the terminal's clipboard. The terminal may ignore it, and nothing reports whether it did. */
+  copy?(text: string): void;
 }
 
 /** An HTTP failure from `getJson`: `status` is what `NetworkError` and `AuthError` also carry. */
@@ -79,6 +81,10 @@ export function makeDeps(
     fetch: adminFetch
   });
   return {
+    // OSC 52: the terminal puts the base64 payload on the system clipboard, if it allows that.
+    copy: (text) => {
+      process.stdout.write(`\u001b]52;c;${Buffer.from(text).toString('base64')}\u0007`);
+    },
     endpoint: config.endpoint,
     project: config.project,
     namespace: config.namespace,

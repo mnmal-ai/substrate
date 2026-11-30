@@ -151,6 +151,8 @@ export interface ReviewState {
   readonly refreshNote?: string;
   /** Set only for an applied invite: its join token, shown in this panel, never printed. */
   readonly inviteToken?: string;
+  /** Whether that token was handed to the terminal's clipboard. */
+  readonly inviteCopied?: boolean;
   /** The server URL that token carries: where the invitee's machine will redeem it. */
   readonly inviteOrigin?: string;
   readonly table: readonly AdminKeyRow[];
@@ -231,19 +233,17 @@ function diffLines(before: Grant, after: Grant): string[] {
   return out;
 }
 
-/** `  code <chunk>` then `  | <chunk>` lines, each at most `width` cells; nothing is dropped. */
+/** The code as indented lines, each at most `width` cells; nothing is dropped. Only whitespace
+ *  sits beside the code, so a terminal selection of these lines is the code plus whitespace. */
 export function wrapCode(code: string, width: number): string[] {
-  const first = '  code ';
-  const next = '  | ';
+  const indent = '  ';
+  const room = Math.max(1, width - indent.length);
   const out: string[] = [];
   // Code points, not UTF-16 units: a slice must not split a surrogate pair.
   let rest = Array.from(code);
-  let prefix = first;
   do {
-    const room = Math.max(1, width - prefix.length);
-    out.push(prefix + rest.slice(0, room).join(''));
+    out.push(indent + rest.slice(0, room).join(''));
     rest = rest.slice(room);
-    prefix = next;
   } while (rest.length > 0);
   return out;
 }
@@ -322,8 +322,13 @@ function reviewView(
       tail =
         s.inviteToken !== undefined
           ? [
+              '  join token:',
               // Never truncated: a clipped token is a useless token. Wrapped to fit instead.
               ...wrapCode(sanitise(s.inviteToken), w),
+              ...(s.inviteCopied === true
+                ? ['  sent to the clipboard, where the terminal allows it']
+                : []),
+              '  or select the lines above: line breaks are ignored',
               `  redeems at ${sanitise(s.inviteOrigin ?? '')} — the invitee's machine must reach that URL`,
               '  give it to the invitee to paste into substrate federate join; it is not shown again',
               '  esc close'
@@ -849,11 +854,18 @@ export function editorPanels(deps: TuiDeps): {
         (r) => {
           // The token stays out of this line: the transcript outlives the panel.
           ctx.print(sanitise(`${r.line} (admin: ${who})`), 'ok');
+          if (r.token !== undefined) deps.copy?.(r.token);
           let open = false;
           ctx.update('review', (x) => {
             open = true;
             return r.token !== undefined
-              ? { ...x, stage: 'done', inviteToken: r.token, inviteOrigin: deps.endpoint }
+              ? {
+                  ...x,
+                  stage: 'done',
+                  inviteToken: r.token,
+                  inviteCopied: deps.copy !== undefined,
+                  inviteOrigin: deps.endpoint
+                }
               : { ...x, stage: 'done' };
           });
           // Re-read only into the panel this apply came from, and only while still unlocked.

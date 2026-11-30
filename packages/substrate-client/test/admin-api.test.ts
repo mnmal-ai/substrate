@@ -373,6 +373,9 @@ describe('client.admin.register / invite', () => {
     });
     expect(out.token.startsWith('substrate-join-v1.')).toBe(true);
     expect(decodeJoinToken(out.token)).toEqual({ origin: new URL(E).origin, code: 'inv_secret' });
+    // A token selected from a terminal that wrapped it carries line breaks and indents.
+    const wrapped = `  ${out.token.slice(0, 30)}\n  ${out.token.slice(30)}\n`;
+    expect(decodeJoinToken(wrapped)).toEqual({ origin: new URL(E).origin, code: 'inv_secret' });
   });
 });
 

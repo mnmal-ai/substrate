@@ -44,7 +44,8 @@ export function encodeJoinToken(payload: JoinTokenPayload): string {
 }
 
 export function decodeJoinToken(token: string): JoinTokenPayload {
-  const trimmed = token.trim();
+  // Whitespace anywhere: a token selected from a terminal that wrapped it has breaks and indents inside.
+  const trimmed = token.replace(/\s+/g, '');
   if (!trimmed.startsWith(TOKEN_PREFIX)) {
     throw new JoinTokenError(
       `not a substrate join token — expected a value starting with '${TOKEN_PREFIX}'`
