@@ -2,6 +2,23 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.0.0-beta.21 (2026-12-01)
+
+Changes since 1.0.0-beta.20. This release lets the TUI rename a key and copy a minted join token cleanly, and drops a redundant read from every generated `get<Type>`.
+
+### Added
+
+- **Rename a key from the TUI's `/keys` table (#367).** With the admin session unlocked, `e` on a live key opens a prompt prefilled with its name, and Enter saves the new one. A rename changes no access, so it applies without a review.
+- **`client.admin.rename(kid, name)` (#367).** It PATCHes `/substrate/v1/_system/keys` with the kid and the name alone, so the key's stored grant is neither re-sent nor re-judged.
+
+### Changed
+
+- **A generated `get<Type>` reads its row once (#366).** It read the whole row to resolve the id, then read it again with the frame's fields. It now reads once with the frame's fields and asks the short id sidecar only when that read misses. On a local Postgres the p50 of a get by id went from about 2.9 ms to 2.0 ms, and of a get by short id from about 4.5 ms to 3.6 ms.
+
+### Fixed
+
+- **A join token minted in the TUI copies cleanly (#365).** The `/keys` panel sends the token to the terminal's clipboard (OSC 52) where the terminal allows it, and shows it wrapped with nothing beside it but indent, so a selection no longer carries a label or border character into it. `decodeJoinToken` drops whitespace anywhere in a token, so a selection of the wrapped lines decodes.
+
 ## 1.0.0-beta.20 (2026-11-27)
 
 Changes since 1.0.0-beta.19. This release gives a write that Postgres aborts for a deadlock a retryable code, and fixes four faults in the proposals plugin and one in the memory dataset.
