@@ -8,8 +8,9 @@
  * gets a clean validation error rather than internal_error / HTTP 500.
  *
  * The `id` param may be a UUID/legacy id OR a numeric short-form id (e.g.
- * "1"). `resolveEntityId` tries the raw id first (common path, one lookup)
- * and falls back to the sidecar if the input looks like a short-form integer.
+ * "1"). The raw id is read first, with the frame's fields (common path, one
+ * read), and the sidecar is asked only if that misses and the input looks
+ * like a short-form integer.
  * A null result means not found — the resolver returns null.
  */
 
@@ -21,7 +22,7 @@ import type {
   TypedResolver
 } from '@mnmal-ai/substrate-types';
 import { ResolverFrameError } from '@mnmal-ai/substrate-types';
-import { resolveEntityId } from '../short-id-resolver.js';
+import { parseShortForm } from '../short-id-resolver.js';
 import { coerceId, rejectUnknownParams } from './internal.js';
 
 const KNOWN_GET_PARAMS: ReadonlySet<string> = new Set(['id']);
@@ -42,15 +43,19 @@ export function getResolver<T extends Row = Row>(
         { field: 'id' }
       );
     }
-    const rowId = await resolveEntityId(ds, typeName, id);
-    if (rowId === null) return null;
     // Forward the caller's field selection so substrates can narrow the
     // body keys materialised from storage. Substrates MAY ignore — memory
     // dataset has no wire to save.
-    const readParams: ReadParams = { id: rowId };
+    const readParams: ReadParams = { id };
     const fields = args.fields as FieldInput | undefined;
     if (fields !== undefined) readParams.fields = fields;
-    const { rows } = await ds.read(typeName, readParams);
+    const direct = (await ds.read(typeName, readParams)).rows[0];
+    if (direct !== undefined) return direct as T;
+    const shortId = parseShortForm(id);
+    if (shortId === null) return null;
+    const rowId = await ds.resolveShortId(typeName, shortId);
+    if (rowId === null) return null;
+    const { rows } = await ds.read(typeName, { ...readParams, id: rowId });
     return (rows[0] as T | undefined) ?? null;
   };
 }
