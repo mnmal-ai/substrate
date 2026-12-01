@@ -204,6 +204,9 @@ describe('PATCH /substrate/v1/_system/keys — unhosted namespaces', () => {
     const ctx = await withRegisteredKey();
     const res = await patchKeys(ctx, { kid: KID, name: 'renamed' });
     expect(res.status).toBe(200);
+    const rows = await keyRows(ctx, KID);
+    expect(rows[0]?.name).toBe('renamed');
+    expect(rows[0]?.namespaces).toBe('default');
   });
 });
 

@@ -80,6 +80,12 @@ function unlockedApp(
             if (over.fail) throw over.fail;
             return {};
           },
+          rename: async (k: string, name: string) => {
+            calls.push(['rename', k, name]);
+            if (over.fail) throw over.fail;
+            rows = rows.map((r) => (r.kid === k ? { ...r, name } : r));
+            return {};
+          },
           revoke: async (k: unknown) => {
             calls.push(['revoke', k]);
             if (over.fail) throw over.fail;
@@ -382,6 +388,49 @@ describe('prompts', () => {
     await tick(60);
     expect(app.frame()).toContain('keys · 2 active');
     expect(app.frame()).not.toContain('kid to register');
+    app.unmount();
+  });
+
+  it('e prefills the name; Enter sends the kid and the new name alone, prints one line, re-reads', async () => {
+    const app = unlockedApp();
+    await openKeys(app);
+    await type(app, 'e');
+    await tick(20);
+    expect(app.frame()).toContain('new name');
+    expect(app.frame()).toContain('a-agent@Box');
+    await type(app, ...Array(7).fill(BACKSPACE), ...'laptop', ENTER);
+    await tick(80);
+    expect(app.calls).toEqual([['rename', 'a-agent@Box', 'laptop']]);
+    expect(app.frame()).toContain('✓ renamed a-agent@Box to laptop (admin: b-admin@Box)');
+    expect(app.frame()).toContain('keys · 2 active');
+    app.unmount();
+  });
+
+  it('a rename the server refuses stays on the prompt with its reason', async () => {
+    const fail = new NetworkError('409 from /substrate/v1/_system/keys', null, {
+      status: 409,
+      code: 'already_revoked',
+      serverMessage: 'revoked'
+    });
+    const app = unlockedApp({ fail });
+    await openKeys(app);
+    await type(app, 'e', 'x', ENTER);
+    await tick(80);
+    expect(app.frame()).toContain('already_revoked: revoked');
+    expect(app.frame()).toContain('new name');
+    app.unmount();
+  });
+
+  it('an empty or unchanged name sends nothing', async () => {
+    const app = unlockedApp();
+    await openKeys(app);
+    await type(app, 'e', ...Array(7).fill(BACKSPACE), ENTER);
+    await tick(20);
+    expect(app.frame()).toContain('a name is required');
+    await type(app, ...'a-agent', ENTER);
+    await tick(60);
+    expect(app.calls).toEqual([]);
+    expect(app.frame()).toContain('keys · 2 active');
     app.unmount();
   });
 

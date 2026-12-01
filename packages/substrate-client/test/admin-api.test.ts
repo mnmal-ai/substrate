@@ -165,6 +165,24 @@ describe('client.admin.update / revoke', () => {
     });
   });
 
+  it('rename PATCHes the kid and the new name alone, leaving the grant as stored', async () => {
+    let body: unknown;
+    mockHandlers(
+      http.patch(`${E}/substrate/v1/_system/keys`, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({
+          kid: 'a',
+          revoked: false,
+          namespaces: ['cortext'],
+          capabilities: ['read']
+        });
+      })
+    );
+    const out = await new SubstrateClient({ endpoint: E, token: 't' }).admin.rename('a', 'laptop');
+    expect(body).toEqual({ kid: 'a', name: 'laptop' });
+    expect(out.kid).toBe('a');
+  });
+
   it('revoke PATCHes { kid, revoke: true } and returns revokedAt', async () => {
     let body: unknown;
     mockHandlers(

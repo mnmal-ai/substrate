@@ -109,6 +109,8 @@ export interface AdminApi extends SurgeryApi {
   keys(opts?: { signal?: AbortSignal; filter?: 'active' | 'all' }): Promise<AdminKeyRow[]>;
   /** PATCH of a key's grant. REPLACES both lists (namespaces and capabilities) with `change`'s; nothing is merged with what the key held. */
   update(change: AdminGrantChange, opts?: { signal?: AbortSignal }): Promise<AdminUpdateResult>;
+  /** PATCH of a key's name alone; its grant stays as stored. */
+  rename(kid: string, name: string, opts?: { signal?: AbortSignal }): Promise<AdminUpdateResult>;
   revoke(kid: string, opts?: { signal?: AbortSignal }): Promise<AdminRevokeResult>;
   register(
     input: AdminRegisterInput,
@@ -161,6 +163,14 @@ export function createAdminApi(t: HttpTransport): AdminApi {
       const res = await t.raw('/substrate/v1/_system/keys', {
         method: 'PATCH',
         body,
+        ...(opts.signal !== undefined ? { signal: opts.signal } : {})
+      });
+      return (await res.json()) as AdminUpdateResult;
+    },
+    async rename(kid, name, opts = {}) {
+      const res = await t.raw('/substrate/v1/_system/keys', {
+        method: 'PATCH',
+        body: { kid, name },
         ...(opts.signal !== undefined ? { signal: opts.signal } : {})
       });
       return (await res.json()) as AdminUpdateResult;
