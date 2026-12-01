@@ -149,20 +149,24 @@ export function listLines(rows: readonly AdminKeyRow[], width: number): ListLine
   );
   const labels = hostLabels(rows);
 
-  // Name parts per active row: the agent and a dimMid `@host` when it differs from the band label,
-  // or for a hostless key its name and a dimMid short id.
+  // Name parts per active row: the agent, a dimMid `@host` when it differs from the band label,
+  // then the key's name dim when it is neither the kid nor that label; or for a hostless key its
+  // name and a dimMid short id.
   const names = new Map<number, Part[]>();
   for (const i of active) {
     const r = rows[i] as AdminKeyRow;
     const [agent, host] = splitKid(r.kid);
+    const shownHost = host === labels.get(host.toLowerCase()) ? '' : `@${clean(host)}`;
+    const name = clean(r.name);
     const parts: Part[] =
       host === NO_HOST
-        ? hostlessName(clean(r.name), clean(r.kid))
+        ? hostlessName(name, clean(r.kid))
         : [
             { text: clean(agent), tone: 'text' },
-            ...(host === labels.get(host.toLowerCase())
+            ...(shownHost === '' ? [] : [{ text: shownHost, tone: 'dimMid' } as Part]),
+            ...(name === '' || name === clean(r.kid) || name === clean(agent) + shownHost
               ? []
-              : [{ text: `@${clean(host)}`, tone: 'dimMid' } as Part])
+              : [{ text: `  ${name}`, tone: 'dim' } as Part])
           ];
     names.set(i, truncateParts(parts, NAME_CAP));
   }
