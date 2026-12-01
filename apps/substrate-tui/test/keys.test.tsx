@@ -22,7 +22,7 @@ const DOWN = '\u001B[B';
 const row = (kid: string, namespaces: string): AdminKeyRow => ({
   id: kid,
   kid,
-  name: `${kid.split('@')[0]} key`,
+  name: kid,
   algorithm: 'EdDSA',
   namespaces,
   capabilities: 'read,mutate',
@@ -101,10 +101,11 @@ describe('/keys', () => {
     const app = start({ admin });
     await open(app);
     expect(app.frame()).toContain('keys · 2 active · admin');
-    // Grouped under the host, the agent name with one aligned column per namespace; no description.
+    // Grouped under the host, the agent name with one aligned column per namespace; a name that is
+    // the kid adds nothing.
     expect(app.frame()).toMatch(/^\s+── Box ─+ 2$/m);
     expect(app.frame()).toMatch(/a-agent\s+journal rm\s+plane r/);
-    expect(app.frame()).not.toContain('a-agent key');
+    expect(app.frame()).not.toContain('a-agent@Box');
     expect(app.frame()).toContain('r=read · m=mutate · a=admin');
     app.unmount();
   });

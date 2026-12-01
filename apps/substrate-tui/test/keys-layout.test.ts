@@ -119,6 +119,22 @@ describe('keys layout', () => {
     expect(name.text).toBe(`${BOOT.slice(0, 21)}…`);
   });
 
+  it('follows a host key with its name, dim, only when the name differs from the kid and the label', () => {
+    const rows = orderForView([
+      { ...row('scout@laptop', 'x:read'), name: 'scout' },
+      { ...row('a@Laptop', 'x:read'), name: 'a@Laptop' },
+      { ...row('b@Laptop', 'x:read'), name: 'b' },
+      { ...row('c@Laptop', 'x:read'), name: '' }
+    ]);
+    const keys = listLines(rows, 80).filter((l) => l.kind === 'key');
+    const byKid = (kid: string) => keys.find((l) => rows[l.row as number]?.kid === kid) as ListLine;
+    expect(texts(byKid('scout@laptop'))).toContain('scout@laptop  scout');
+    expect(byKid('scout@laptop').parts).toContainEqual({ text: '  scout', tone: 'dim' });
+    for (const kid of ['a@Laptop', 'b@Laptop', 'c@Laptop']) {
+      expect(byKid(kid).parts.some((p) => p.tone === 'dim')).toBe(false);
+    }
+  });
+
   it('caps the name column at 22 cells', () => {
     const lines = listLines(
       orderForView([row(`${'a'.repeat(30)}@H`, 'x:read'), row('b@H', 'x:read')]),
