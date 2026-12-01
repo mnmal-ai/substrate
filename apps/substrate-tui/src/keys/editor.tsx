@@ -58,14 +58,15 @@ export type PromptPurpose =
   | 'reg-pubkey'
   | 'reg-name'
   | 'invite-kid'
-  | 'invite-ttl';
+  | 'invite-ttl'
+  | 'rename';
 export interface PromptState {
   readonly purpose: PromptPurpose;
   readonly label: string;
   readonly error: string | null;
   /** The editor to return to (add-ns, invite-kid, invite-ttl), or null for the register prompts before it. */
   readonly back: EditState | null;
-  /** Register answers gathered so far; for invite-ttl, the name the invite carries. */
+  /** Register answers gathered so far; for invite-ttl, the name the invite carries; for rename, the key renamed. */
   readonly kid?: string;
   /** Exactly as read from the file: the server hashes the body as received. */
   readonly publicKey?: string;
@@ -673,6 +674,17 @@ export function editorPanels(deps: TuiDeps): {
             );
             return undefined;
           }
+          case 'rename': {
+            const kid = s.kid;
+            if (kid === undefined) return undefined;
+            if (text === '') return { ...s, error: 'a name is required' };
+            if (text === s.table.find((r) => r.kid === kid)?.name) {
+              void loadKeys(ctx, deps, kid);
+              return undefined;
+            }
+            rename(kid, text, ctx);
+            return { ...s, error: null };
+          }
         }
       },
       escape: (s, ctx) => {
@@ -797,6 +809,36 @@ export function editorPanels(deps: TuiDeps): {
         verdict: verdictOf(deps, edit, x.next)
       };
     });
+  }
+
+  /** Sends a key's new name; success re-reads the table, a refusal lands on the rename prompt. */
+  function rename(kid: string, name: string, ctx: Ctx): void {
+    const st = deps.admin.state();
+    const who = st.kind === 'unlocked' ? st.kid : 'unknown';
+    const mine = (x: PromptState) => x.purpose === 'rename' && x.kid === kid;
+    void deps.admin
+      .run(({ client }) => client.admin.rename(kid, name))
+      .then(
+        () => {
+          ctx.print(sanitise(`✓ renamed ${kid} to ${name} (admin: ${who})`), 'ok');
+          let open = false;
+          ctx.update('prompt', (x) => {
+            open = mine(x);
+            return x;
+          });
+          if (open && deps.admin.unlocked()) void loadKeys(ctx, deps, kid);
+        },
+        (err: unknown) => {
+          const error = refusalOf(err);
+          let open = false;
+          ctx.update('prompt', (x) => {
+            if (!mine(x)) return x;
+            open = true;
+            return { ...x, error: `${error.code}: ${error.message}` };
+          });
+          if (!open) ctx.print(`${error.code}: ${error.message}`, 'error');
+        }
+      );
   }
 
   /** Sends exactly what the verdict judged, with only the flags it named; the result lands through `ctx.update`. */

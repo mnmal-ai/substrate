@@ -2,7 +2,7 @@
  * `/keys`: the active key table; `r` toggles revoked keys in, dimmed with their revocation time
  * and read-only. Unlocked it reads as the admin identity: Enter edits a
  * row's grant (editor.tsx), `x` revokes it, `i` mints an invite and `n` registers a new key, each
- * through a review. Locked, it reads as the agent, which a 403 turns into "admin required", and
+ * through a review; `e` renames a row on a prompt prefilled with its name. Locked, it reads as the agent, which a 403 turns into "admin required", and
  * Enter shows a row's grant read-only. Locking closes the table and every editor panel.
  */
 
@@ -173,6 +173,7 @@ export function keysModule(deps: TuiDeps): TuiModule<Panels> {
               ? [
                   ['↑↓/jk', 'move'],
                   ['enter', 'edit'],
+                  ['e', 'rename'],
                   ['x', 'revoke'],
                   ['i', 'invite'],
                   ['n', 'register'],
@@ -205,6 +206,7 @@ export function keysModule(deps: TuiDeps): TuiModule<Panels> {
           { key: 'n', act: 'register' },
           { key: 'i', act: 'invite' },
           { key: 'x', act: 'revoke' },
+          { key: 'e', act: 'rename' },
           { key: 'r', act: 'toggleRevoked' }
         ],
         on: {
@@ -245,6 +247,23 @@ export function keysModule(deps: TuiDeps): TuiModule<Panels> {
               return undefined;
             }
             void openEditor(ctx, deps, { kind: 'invite' }, live(s.rows));
+            return undefined;
+          },
+          rename: (s, ctx) => {
+            if (!(deps.admin.unlocked() && s.source === 'admin' && s.rows !== null && !s.detail)) {
+              return undefined;
+            }
+            const row = s.rows[s.cursor];
+            if (row === undefined || isRevoked(row)) return undefined;
+            switchTo(ctx, deps, 'prompt', {
+              purpose: 'rename',
+              label: 'new name',
+              kid: row.kid,
+              error: null,
+              back: null,
+              table: live(s.rows)
+            });
+            ctx.setDraft(row.name);
             return undefined;
           },
           revoke: (s, ctx) => {
