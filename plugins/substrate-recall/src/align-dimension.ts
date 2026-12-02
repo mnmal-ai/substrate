@@ -1,7 +1,7 @@
 /**
  * Keep every vector column substrate-recall owns at the configured embedder's
- * dimension: `embeddings.embedding` (+ its HNSW index) and
- * `recall_clusters.centroid`.
+ * dimension: `embeddings.embedding` and `embedding_chunks.embedding` (+ their HNSW
+ * indexes) and `recall_clusters.centroid`.
  *
  * This runs on every boot, not once: migrations are recorded by id, so a store
  * first booted with no embedder keeps the 768 default, and an embedder of
@@ -27,9 +27,10 @@ export type ColumnAlignment = 'absent' | 'match' | 'aligned' | 'populated';
 
 export interface AlignmentReport {
   embeddings: ColumnAlignment;
+  chunks: ColumnAlignment;
   centroids: ColumnAlignment;
   /** The stored dimension of each column that was looked at. */
-  found: { embeddings?: number; centroids?: number };
+  found: { embeddings?: number; chunks?: number; centroids?: number };
 }
 
 export interface AlignOptions {
@@ -108,12 +109,22 @@ async function alignLocked(s: Sql, opts: AlignOptions): Promise<AlignmentReport>
       WITH (m = ${m}, ef_construction = ${ef})
     `);
   });
+  const chunks = await alignColumn(s, 'embedding_chunks', 'embedding', dimension, async () => {
+    await s.unsafe(`DROP INDEX IF EXISTS embedding_chunks_hnsw`);
+    await s.unsafe(`
+      CREATE INDEX IF NOT EXISTS embedding_chunks_hnsw
+      ON embedding_chunks USING hnsw (embedding vector_cosine_ops)
+      WITH (m = ${m}, ef_construction = ${ef})
+    `);
+  });
   const centroids = await alignColumn(s, 'recall_clusters', 'centroid', dimension);
   return {
     embeddings: embeddings.state,
+    chunks: chunks.state,
     centroids: centroids.state,
     found: {
       ...(embeddings.found !== undefined ? { embeddings: embeddings.found } : {}),
+      ...(chunks.found !== undefined ? { chunks: chunks.found } : {}),
       ...(centroids.found !== undefined ? { centroids: centroids.found } : {})
     }
   };

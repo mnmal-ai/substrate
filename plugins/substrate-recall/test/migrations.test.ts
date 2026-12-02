@@ -37,11 +37,11 @@ describe.skipIf(!isPgGated)('embeddingsMigration', () => {
 
   beforeAll(async () => {
     sql = postgres(POSTGRES_URL as string, { onnotice: () => {} });
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
   });
 
   afterAll(async () => {
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
     await sql.end();
   });
 
@@ -77,7 +77,7 @@ describe.skipIf(!isPgGated)('embeddingsMigration', () => {
   });
 
   it('honors custom dimension + HNSW build params', async () => {
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
     await embeddingsMigration({
       dimension: 1024,
       hnswM: 24,
@@ -129,12 +129,12 @@ describe.skipIf(!isPgGated)('embeddingsNullableVectorMigration', () => {
   });
 
   afterAll(async () => {
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
     await sql.end();
   });
 
   it('lets the embedding column hold NULL, and applies cleanly twice', async () => {
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
     await embeddingsMigration().apply(ctx());
     expect(await nullable()).toBe(false);
     await embeddingsNullableVectorMigration().apply(ctx());
@@ -145,7 +145,7 @@ describe.skipIf(!isPgGated)('embeddingsNullableVectorMigration', () => {
   });
 
   it('is a no-op when the embeddings table does not exist', async () => {
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
     await embeddingsNullableVectorMigration().apply(ctx());
     expect(await tableExists(sql)).toBe(false);
   });
@@ -176,12 +176,12 @@ describe.skipIf(!isPgGated)('rowIdCollationMigration', () => {
   });
 
   afterAll(async () => {
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
     await sql.end();
   });
 
   it('moves row_id to "C", applies cleanly twice, and rolls back', async () => {
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
     await embeddingsMigration().apply(ctx());
     expect(await collation()).toBe('"default"');
     await rowIdCollationMigration().apply(ctx());
@@ -192,7 +192,7 @@ describe.skipIf(!isPgGated)('rowIdCollationMigration', () => {
   });
 
   it('is a no-op when the tables do not exist', async () => {
-    await sql`DROP TABLE IF EXISTS embeddings CASCADE`;
+    await sql`DROP TABLE IF EXISTS embedding_chunks, embeddings CASCADE`;
     await rowIdCollationMigration().apply(ctx());
     expect(await tableExists(sql)).toBe(false);
   });

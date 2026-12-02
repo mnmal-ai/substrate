@@ -12,10 +12,10 @@ import type { FieldDef, Row } from '@mnmal-ai/substrate-types';
 import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { type KnnRowFilter, matchesRowFilter } from '../src/embeddings-store.js';
-import { embeddingsMigration } from '../src/migrations/0001_embeddings.js';
 import { lexicalMigration } from '../src/migrations/0003_lexical.js';
 import { PgEmbeddingsStore } from '../src/pg-embeddings-store.js';
 import { PgLexicalStore } from '../src/pg-lexical-store.js';
+import { applyEmbeddingsSchema } from './_recall-schema.js';
 
 const POSTGRES_URL = process.env.POSTGRES_URL;
 const DIM = 768;
@@ -134,7 +134,7 @@ describe.skipIf(!POSTGRES_URL)('recall rows on type tables equal dataset.read', 
   beforeAll(async () => {
     sql = postgres(POSTGRES_URL as string, { onnotice: () => {} });
     await sql`CREATE EXTENSION IF NOT EXISTS vector`;
-    await embeddingsMigration().apply({ sql, metric: () => {}, layout: null });
+    await applyEmbeddingsSchema(sql);
     const lexical = lexicalMigration();
     await lexical.apply({ sql } as unknown as Parameters<typeof lexical.apply>[0]);
     emb = new PgEmbeddingsStore({ sql });

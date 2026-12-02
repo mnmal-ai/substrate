@@ -7,12 +7,9 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { EmbeddingsStore } from '../src/embeddings-store.js';
 import { InMemoryEmbeddingsStore } from '../src/in-memory-embeddings-store.js';
-import { embeddingsMigration } from '../src/migrations/0001_embeddings.js';
-import { embeddingsNullableVectorMigration } from '../src/migrations/0004_embeddings_nullable_vector.js';
-import { rowIdCollationMigration } from '../src/migrations/0005_row_id_collation.js';
-import { embeddingChunksMigration } from '../src/migrations/0006_embedding_chunks.js';
 import { PgEmbeddingsStore } from '../src/pg-embeddings-store.js';
 import { putRows, truncateRows } from './_pg-rows.js';
+import { applyEmbeddingsSchema } from './_recall-schema.js';
 
 const POSTGRES_URL = process.env.POSTGRES_URL;
 const NS = 'app';
@@ -50,15 +47,7 @@ if (POSTGRES_URL !== undefined) {
 beforeAll(async () => {
   if (POSTGRES_URL === undefined) return;
   sql = postgres(POSTGRES_URL);
-  const ctx = { sql, metric: () => {}, layout: null };
-  for (const m of [
-    embeddingsMigration(),
-    embeddingsNullableVectorMigration(),
-    rowIdCollationMigration(),
-    embeddingChunksMigration()
-  ]) {
-    await m.apply(ctx);
-  }
+  await applyEmbeddingsSchema(sql);
 });
 afterAll(async () => {
   await sql?.end();

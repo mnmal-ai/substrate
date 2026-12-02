@@ -11,9 +11,9 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { matchesRowFilter, rowFilterProblem } from '../src/embeddings-store.js';
 import { InMemoryEmbeddingsStore } from '../src/in-memory-embeddings-store.js';
-import { embeddingsMigration } from '../src/migrations/0001_embeddings.js';
 import { PgEmbeddingsStore } from '../src/pg-embeddings-store.js';
 import { deleteRows, putRows } from './_pg-rows.js';
+import { applyEmbeddingsSchema } from './_recall-schema.js';
 
 const POSTGRES_URL = process.env.POSTGRES_URL;
 // The suites in this package share one embeddings, created at the default 768.
@@ -104,7 +104,7 @@ describe.skipIf(POSTGRES_URL === undefined)(
     beforeAll(async () => {
       sql = postgres(POSTGRES_URL as string, { onnotice: () => {} });
       await sql`CREATE EXTENSION IF NOT EXISTS vector`;
-      await embeddingsMigration().apply({ sql, metric: () => {}, layout: null });
+      await applyEmbeddingsSchema(sql);
       await sql`DELETE FROM embeddings WHERE row_namespace = 'knn1558'`;
       await deleteRows(sql, 'knn1558');
       store = new PgEmbeddingsStore({ sql });

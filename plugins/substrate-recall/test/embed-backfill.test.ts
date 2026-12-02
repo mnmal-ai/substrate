@@ -5,10 +5,10 @@ import type { EmbedOutcome } from '../src/embed-and-store.js';
 import { runEmbedBackfill } from '../src/embed-backfill.js';
 import { EmbedSourceRegistry } from '../src/embed-source-registry.js';
 import type { EmbeddingsStore } from '../src/embeddings-store.js';
-import { embeddingsMigration } from '../src/migrations/0001_embeddings.js';
 import { embeddingsNullableVectorMigration } from '../src/migrations/0004_embeddings_nullable_vector.js';
 import { PgEmbeddingsStore } from '../src/pg-embeddings-store.js';
 import { putRows, truncateRows } from './_pg-rows.js';
+import { applyEmbeddingsSchema } from './_recall-schema.js';
 
 /** A dataset whose rows carry a `v` marking which version of the row a read saw. */
 function fakeDataset(rows: Record<string, Row>): Dataset {
@@ -190,7 +190,7 @@ describe.skipIf(POSTGRES_URL === undefined)('PgEmbeddingsStore.staleRowIds', () 
   beforeAll(async () => {
     const setupSql = postgres(POSTGRES_URL as string);
     try {
-      await embeddingsMigration().apply({ sql: setupSql, metric: () => {}, layout: null });
+      await applyEmbeddingsSchema(setupSql);
       await embeddingsNullableVectorMigration().apply({
         sql: setupSql,
         metric: () => {},

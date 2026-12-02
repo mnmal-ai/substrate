@@ -376,7 +376,13 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
   return {
     name: 'substrate-recall',
     contractVersion: '>=1.0.0-alpha.0 <2.0.0',
-    storeTables: ['embeddings', 'lexical', 'recall_clusters', 'recall_cluster_members'],
+    storeTables: [
+      'embeddings',
+      'embedding_chunks',
+      'lexical',
+      'recall_clusters',
+      'recall_cluster_members'
+    ],
 
     // Every boot, not once: migrations are recorded by id, so a store
     // whose first boot had no embedder kept the 768 default forever. Only
@@ -395,15 +401,13 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
             : {})
         }
       );
-      for (const [column, state] of [
-        ['embeddings.embedding', report.embeddings],
-        ['recall_clusters.centroid', report.centroids]
+      for (const [column, state, found] of [
+        ['embeddings.embedding', report.embeddings, report.found.embeddings],
+        ['embedding_chunks.embedding', report.chunks, report.found.chunks],
+        ['recall_clusters.centroid', report.centroids, report.found.centroids]
       ] as const) {
         if (state !== 'populated') continue;
         dimensionMismatch = true;
-        const found = column.startsWith('embeddings')
-          ? report.found.embeddings
-          : report.found.centroids;
         ctx.metric('recall_dimension_mismatch', {
           column,
           stored: found,
