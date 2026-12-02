@@ -82,24 +82,38 @@ export function cachedMisfitCount(
 }
 
 /**
- * Live rows holding each field under `$raw`, every type table of the store, in
- * one statement. Sorted by namespace, type and field.
+ * Live rows holding each field under `$raw` while its column is NULL, every type
+ * table of the store, in one statement. Sorted by namespace, type and field.
  */
 export async function countMisfits(sql: Sql): Promise<MisfitCount[]> {
   const tables = await sql<Array<{ namespace: string; type: string; table: string }>>`
     SELECT namespace, type, table_name AS "table" FROM substrate_type_tables
     ORDER BY namespace COLLATE "C", type COLLATE "C"`;
   if (tables.length === 0) return [];
-  const parts = tables.map(
-    (t, i) =>
-      `SELECT ${i}::int AS t, k AS field, count(*)::int AS n FROM ${ident(t.table)},
+  const columns = await sql<
+    Array<{ namespace: string; type: string; field: string; column: string }>
+  >`
+    SELECT namespace, type, field, column_name AS "column" FROM substrate_type_fields
+    WHERE state = 'column'`;
+  const byType = Map.groupBy(columns, (c) => `${c.namespace}/${c.type}`);
+  const params: string[] = [];
+  const parts = tables.map((t, i) => {
+    // A value its column holds is under `$raw` only to keep its exact text (a date not in
+    // toISOString form), so it is a misfit only when the column is NULL.
+    const held = (byType.get(`${t.namespace}/${t.type}`) ?? []).map((c) => {
+      params.push(c.field);
+      return `WHEN $${params.length} THEN ${ident(c.column)} IS NULL`;
+    });
+    const nullOnly = held.length === 0 ? '' : `AND CASE k ${held.join(' ')} ELSE true END`;
+    return `SELECT ${i}::int AS t, k AS field, count(*)::int AS n FROM ${ident(t.table)},
         jsonb_object_keys(extra -> '${RAW_KEY}') AS k
       WHERE extra ? '${RAW_KEY}' AND jsonb_typeof(extra -> '${RAW_KEY}') = 'object'
-        AND deleted_at IS NULL
-      GROUP BY k`
-  );
+        AND deleted_at IS NULL ${nullOnly}
+      GROUP BY k`;
+  });
   const rows = await sql.unsafe<Array<{ t: number; field: string; n: number }>>(
-    `SELECT * FROM (${parts.join(' UNION ALL ')}) m ORDER BY t, field COLLATE "C"`
+    `SELECT * FROM (${parts.join(' UNION ALL ')}) m ORDER BY t, field COLLATE "C"`,
+    params
   );
   return rows.map((r) => {
     const t = tables[r.t] as (typeof tables)[number];

@@ -259,4 +259,20 @@ describe.skipIf(!POSTGRES_URL)('storageReport (tables)', () => {
     expect(health).toMatch(/\b\d+ misfits? kept under \$raw\b.* — see the storage report$/);
     expect(health).not.toContain(ns);
   });
+
+  it('does not count a value its column holds, kept under $raw only for its exact text', async () => {
+    const ns = freshNs();
+    const ds = dataset(ns, { current: { at: field.date() } });
+    await ds.ensureTypeStorage(TYPE);
+    await ds.write(TYPE, [
+      { id: 'd1', at: '2026-10-03T14:00:00Z' },
+      { id: 'd2', at: '2026-10-03' },
+      { id: 'd3', at: '2026-10-03T14:00:00.000Z' },
+      { id: 'd4', at: 'not a date' }
+    ]);
+    const report = await ds.storageReport({ partitionBudget: BIG });
+    expect((report.info ?? []).filter((l) => l.startsWith(`${ns}/`))).toEqual([
+      `${ns}/${TYPE}.at has 1 misfit kept under $raw: the column holds NULL for them, so its index does not serve them; write the field again or widen its vocabulary`
+    ]);
+  });
 });
