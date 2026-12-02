@@ -55,6 +55,16 @@ describe('chunkText', () => {
     expect(small.every((c) => c.length <= 'H\n\n'.length + 300)).toBe(true);
   });
 
+  it('stops at maxChunks windows, and cuts whitespace-free text in linear time', () => {
+    const huge = 'x'.repeat(2_000_000);
+    const t = performance.now();
+    const chunks = chunkText(huge);
+    expect(performance.now() - t).toBeLessThan(200);
+    expect(chunks).toHaveLength(32);
+    expect(chunks.every((c) => c.length === 1400)).toBe(true);
+    expect(chunkText(`H\n\n${words(2000)}`, { maxChunks: 3 })).toHaveLength(3);
+  });
+
   it('refuses an overlap that leaves no forward progress', () => {
     expect(() => chunkText('x', { chars: 100, overlap: 100 })).toThrow(/overlap/);
   });

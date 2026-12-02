@@ -500,3 +500,17 @@ describe('embedAndStore chunk vectors', () => {
     expect(second.upserts[0]?.chunks?.length).toBeGreaterThan(1);
   });
 });
+
+describe('embedAndStore chunk batches', () => {
+  it('sends a long row to embedMany in batches of at most 16 texts', async () => {
+    const embedder = new FakeEmbedder({ dimension: 4 });
+    const many = vi.spyOn(embedder, 'embedMany');
+    const { store, upserts } = makeStore();
+    const text = `H\n\n${Array.from({ length: 20000 }, (_, i) => `w${i}`).join(' ')}`;
+    await embedAndStore({ id: 'big', body: text }, { namespace: 'n', type: 'T', fields: ['body'], embedder, store });
+    const sizes = many.mock.calls.map((c) => (c[0] as readonly string[]).length);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(16);
+    expect(sizes.reduce((a, b) => a + b, 0)).toBe(1 + (upserts[0]?.chunks?.length ?? 0));
+    expect(upserts[0]?.chunks?.length).toBe(32);
+  });
+});

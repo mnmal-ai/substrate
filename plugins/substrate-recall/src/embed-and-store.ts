@@ -45,11 +45,17 @@ export interface EmbedAndStoreOptions {
   chunking?: ChunkOptions | false;
 }
 
-/** `texts` embedded in one `embedMany` call where the embedder has it, else one at a time. */
+/** The most texts one `embedMany` call carries. */
+const EMBED_BATCH = 16;
+
+/** `texts` embedded in `embedMany` calls of at most EMBED_BATCH where the embedder has it, else one at a time. */
 async function embedAll(embedder: Embedder, texts: readonly string[]): Promise<Float32Array[]> {
-  if (embedder.embedMany !== undefined) return embedder.embedMany(texts);
   const out: Float32Array[] = [];
-  for (const t of texts) out.push(await embedder.embed(t));
+  for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+    const batch = texts.slice(i, i + EMBED_BATCH);
+    if (embedder.embedMany !== undefined) out.push(...(await embedder.embedMany(batch)));
+    else for (const t of batch) out.push(await embedder.embed(t));
+  }
   return out;
 }
 
