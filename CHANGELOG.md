@@ -2,6 +2,20 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.0.0-beta.23 (2026-12-02)
+
+Changes since 1.0.0-beta.22. Recall's vector search is faster again, after chunk vectors slowed it. Migration `0007_vector_storage_main` applies on boot and rewrites every stored vector once. On a store of about 11,000 vectors that took 11 s.
+
+### Changed
+
+- **Recall's vector search scans vectors before rows (#375).** A search without a row filter reads `embeddings` and `embedding_chunks` alone and joins rows only for the nearest hits. It takes twice k row-vector hits so a deleted row does not leave the result short. A search with a row filter still joins inside the scan, so a selective filter still fills k. On a copy of a live store, an unfiltered search at k=10 went from 9–76 ms to 7–15.5 ms, and the results were unchanged.
+- **Vectors are stored inline (#375).** pgvector stores a vector out of line in TOAST by default, so a 768-dimension vector (about 3 KB) cost an extra fetch per distance. Migration `0007_vector_storage_main` sets `STORAGE MAIN` on both vector columns and rewrites existing vectors, which is exact. Vacuum reclaims the space the old values held. The boot-time dimension check sets it again after it re-types a column.
+- **A bare `/reindex` in the TUI opens a picker (#373).** It lists each embedded type under its namespace with its row count, and space, `a` and enter choose what runs. It no longer reindexes every type at once: press `a`, then enter. `/reindex ns/Type …` works as before.
+
+### Fixed
+
+- **A read-only agent's schema fetch no longer logs a refusal (#374).** `GET /substrate/v1/federated-schema` probed `_system/EnumCheckVerdict` for any caller with read on `_system`, but those rows need the admin capability. Each fetch was refused and recorded, which filled the TUI's `/dash` with `policy_denied` lines. The probe now runs only for a caller with read and admin on `_system`.
+
 ## 1.0.0-beta.22 (2026-12-02)
 
 Changes since 1.0.0-beta.21. Recall now covers the whole of a long row. Migration `0006_embedding_chunks` adds one table beside `embeddings`. It applies on boot, and it needs the `vector` extension, which recall already uses. Rows written before this release get their chunk vectors on their next write or a reindex (`POST /substrate/v1/embed/reindex`). Until then they are found as before.
