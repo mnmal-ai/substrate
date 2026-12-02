@@ -32,6 +32,8 @@ interface Entry {
   rowId: string;
   /** Null for an unindexable marker, which no reader returns. */
   vector: Float32Array | null;
+  /** The row's chunk vectors, scored alongside `vector`. Mirrors `embedding_chunks`. */
+  chunks: readonly Float32Array[];
   model: string;
   updatedAt: Date;
   /** Per-row salience signal. Mirrors `embeddings.salience`. */
@@ -67,14 +69,24 @@ export class InMemoryEmbeddingsStore implements EmbeddingsStore {
   }
 
   async upsert(input: EmbeddingsStoreUpsertInput): Promise<void> {
-    this.#write(input, input.vector, input.model);
+    this.#write(
+      input,
+      input.vector,
+      input.model,
+      (input.chunks ?? []).map((c) => c.slice())
+    );
   }
 
   async markUnindexable(input: EmbeddingsStoreMarkInput): Promise<void> {
-    this.#write(input, null, UNINDEXABLE_MODEL);
+    this.#write(input, null, UNINDEXABLE_MODEL, []);
   }
 
-  #write(input: EmbeddingsStoreMarkInput, vector: Float32Array | null, model: string): void {
+  #write(
+    input: EmbeddingsStoreMarkInput,
+    vector: Float32Array | null,
+    model: string,
+    chunks: readonly Float32Array[]
+  ): void {
     const k = key(input.rowNamespace, input.rowType, input.rowId);
     const existing = this.#entries.get(k);
     // Salience survives re-embed, as in pg. New rows start at 0.
@@ -86,6 +98,7 @@ export class InMemoryEmbeddingsStore implements EmbeddingsStore {
       rowType: input.rowType,
       rowId: input.rowId,
       vector,
+      chunks,
       model,
       updatedAt: now,
       salience: existing?.salience ?? 0,
@@ -124,7 +137,9 @@ export class InMemoryEmbeddingsStore implements EmbeddingsStore {
       if (entry.rowType !== input.type) continue;
       if (entry.model !== input.model) continue;
       if (entry.vector === null) continue;
-      const score = cosineSimilarity(entry.vector, input.vector);
+      // A row scores by the best of its own vector and its chunks.
+      let score = cosineSimilarity(entry.vector, input.vector);
+      for (const c of entry.chunks) score = Math.max(score, cosineSimilarity(c, input.vector));
       if (score < threshold) continue;
       candidates.push({ entry, vector: entry.vector, score });
     }
@@ -182,7 +197,8 @@ export class InMemoryEmbeddingsStore implements EmbeddingsStore {
 
   async fetchEmbeddings(
     ids: ReadonlyArray<{ namespace: string; type: string; id: string }>,
-    model: string
+    model: string,
+    opts: { chunks?: boolean } = {}
   ): Promise<ReadonlyArray<EmbeddingsStoreFetchResult>> {
     if (ids.length === 0) return [];
     const out: EmbeddingsStoreFetchResult[] = [];
@@ -206,6 +222,7 @@ export class InMemoryEmbeddingsStore implements EmbeddingsStore {
         id: entry.rowId,
         row,
         vector: entry.vector.slice(),
+        ...(opts.chunks === true ? { chunks: entry.chunks.map((c) => c.slice()) } : {}),
         salience: entry.salience
       });
     }

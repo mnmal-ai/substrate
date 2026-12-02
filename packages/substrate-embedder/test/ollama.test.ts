@@ -80,7 +80,9 @@ describe('OllamaEmbedder', () => {
     const e = new OllamaEmbedder({ baseUrl: 'http://localhost:11434', model: 'm', dimension: 4 });
     await expect(e.embedMany(['a', 'b'])).rejects.toSatisfy(
       (err: unknown) =>
-        err instanceof EmbedError && err.code === 'invalid_response' && /2 inputs, got 1/.test(err.message)
+        err instanceof EmbedError &&
+        err.code === 'invalid_response' &&
+        /2 inputs, got 1/.test(err.message)
     );
   });
 

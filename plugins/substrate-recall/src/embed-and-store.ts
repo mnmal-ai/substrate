@@ -188,6 +188,8 @@ export interface EmbedBinding {
   stats?: EmbedStats;
   /** Optional context passed to `source(row, ctx)`; `undefined` when omitted. */
   embedSourceContext?: EmbedSourceContext;
+  /** As `EmbedAndStoreOptions.chunking`. */
+  chunking?: ChunkOptions | false;
 }
 
 function bindingToOptions(args: EmbedBinding): EmbedAndStoreOptions {
@@ -198,7 +200,8 @@ function bindingToOptions(args: EmbedBinding): EmbedAndStoreOptions {
     serializeRow: (r) => args.source(r as Row, ctx),
     embedder: args.embedder,
     store: args.store,
-    ...(args.stats !== undefined ? { stats: args.stats } : {})
+    ...(args.stats !== undefined ? { stats: args.stats } : {}),
+    ...(args.chunking !== undefined ? { chunking: args.chunking } : {})
   };
 }
 

@@ -50,6 +50,8 @@ export interface PgEmbeddingsStoreOptions {
 }
 
 const DEFAULT_HNSW_EF_SEARCH = 200;
+/** Chunk hits fetched per requested row, since one row's chunks can be the k nearest. */
+const CHUNK_OVERFETCH = 4;
 
 function clampK(k: number): number {
   if (!Number.isFinite(k) || k < 1) return 1;
@@ -68,7 +70,12 @@ export class PgEmbeddingsStore implements EmbeddingsStore {
 
   async upsert(input: EmbeddingsStoreUpsertInput): Promise<void> {
     try {
-      await this.#write(input, vectorLiteral(input.vector), input.model);
+      await this.#write(
+        input,
+        vectorLiteral(input.vector),
+        input.model,
+        (input.chunks ?? []).map(vectorLiteral)
+      );
     } catch (err) {
       // pgvector reports a dimension mismatch as "expected N dimensions, not
       // M"; rethrow it as an embedder-vs-table disagreement. Other errors
@@ -87,19 +94,24 @@ export class PgEmbeddingsStore implements EmbeddingsStore {
   }
 
   async markUnindexable(input: EmbeddingsStoreMarkInput): Promise<void> {
-    await this.#write(input, null, UNINDEXABLE_MODEL);
+    await this.#write(input, null, UNINDEXABLE_MODEL, []);
   }
 
-  /** Writes one entry; a NULL `literal` is the unindexable marker. */
+  /**
+   * Writes one entry and replaces its chunks, in one transaction; a NULL `literal` is the
+   * unindexable marker. An entry the `updated_at` guard refuses leaves its chunks as they are.
+   */
   async #write(
     input: EmbeddingsStoreMarkInput,
     literal: string | null,
-    model: string
+    model: string,
+    chunks: string[]
   ): Promise<void> {
     const sql = this.#sql as Sql;
-    // ON CONFLICT omits salience + salience_updated_at so re-embedding a row
-    // preserves its accumulated recall-attention signal.
-    await sql`
+    await sql.begin(async (tx) => {
+      // ON CONFLICT omits salience + salience_updated_at so re-embedding a row
+      // preserves its accumulated recall-attention signal.
+      const applied = await tx`
       INSERT INTO embeddings (row_namespace, row_type, row_id, embedding, model, updated_at)
       VALUES (
         ${input.rowNamespace},
@@ -114,7 +126,22 @@ export class PgEmbeddingsStore implements EmbeddingsStore {
         model      = EXCLUDED.model,
         updated_at = EXCLUDED.updated_at
       WHERE embeddings.updated_at <= EXCLUDED.updated_at
+      RETURNING 1 AS applied
     `;
+      if (applied.length === 0) return;
+      await tx`
+        DELETE FROM embedding_chunks
+        WHERE row_namespace = ${input.rowNamespace}
+          AND row_type      = ${input.rowType}
+          AND row_id        = ${input.rowId}
+      `;
+      if (chunks.length === 0) return;
+      await tx`
+        INSERT INTO embedding_chunks (row_namespace, row_type, row_id, chunk_no, embedding, model)
+        SELECT ${input.rowNamespace}, ${input.rowType}, ${input.rowId}, (u.ord - 1)::int, u.v::vector, ${model}
+        FROM unnest(${chunks}::text[]) WITH ORDINALITY AS u(v, ord)
+      `;
+    });
   }
 
   async delete(input: EmbeddingsStoreDeleteInput): Promise<void> {
@@ -160,33 +187,63 @@ export class PgEmbeddingsStore implements EmbeddingsStore {
           // crowd out the top k. The scan stops after hnsw.max_scan_tuples: a very selective filter behind more nearer
           // non-matching tuples than that can still return fewer than k rows.
           //
+          //
+          // A row scores by the nearer of its own vector and its best chunk: two scans, each
+          // with the filters in-scan, merged per row. The chunk scan over-fetches, since one
+          // row's chunks can fill its first k slots.
+          //
           // The embedding is selected only when requested: serializing it to text
           // on every recall would tax the default path.
+          const t = tx as unknown as Sql;
           return guard(
             tx,
             tx`
+        WITH hits AS (
+          (SELECT e.row_id, e.embedding <=> ${literal}::vector AS dist
+           FROM embeddings e
+           JOIN ${rowsFrom(t, scoped, true)} r
+             ON r.namespace = e.row_namespace AND r.type = e.row_type AND r.id = e.row_id
+           WHERE e.row_namespace = ${input.namespace}
+             AND e.row_type      = ${input.type}
+             AND e.model         = ${input.model}
+             AND e.embedding IS NOT NULL
+             AND r.deleted_at IS NULL
+             AND 1 - (e.embedding <=> ${literal}::vector) >= ${threshold}
+             ${rowFilterSql(t, ref, input.rowFilter)}
+           ORDER BY e.embedding <=> ${literal}::vector
+           LIMIT ${k})
+          UNION ALL
+          (SELECT c.row_id, c.embedding <=> ${literal}::vector AS dist
+           FROM embedding_chunks c
+           JOIN ${rowsFrom(t, scoped, true)} r
+             ON r.namespace = c.row_namespace AND r.type = c.row_type AND r.id = c.row_id
+           WHERE c.row_namespace = ${input.namespace}
+             AND c.row_type      = ${input.type}
+             AND c.model         = ${input.model}
+             AND r.deleted_at IS NULL
+             AND 1 - (c.embedding <=> ${literal}::vector) >= ${threshold}
+             ${rowFilterSql(t, ref, input.rowFilter)}
+           ORDER BY c.embedding <=> ${literal}::vector
+           LIMIT ${k * CHUNK_OVERFETCH})
+        ),
+        best AS (SELECT row_id, min(dist) AS dist FROM hits GROUP BY row_id)
         SELECT
-          ${tx.unsafe(HIT_BODY_SQL)}              AS row,
-          1 - (e.embedding <=> ${literal}::vector) AS score,
+          ${tx.unsafe(HIT_BODY_SQL)} AS row,
+          1 - b.dist                 AS score,
           e.salience ${
             halfLife !== undefined && halfLife > 0
               ? tx`* exp(-ln(2) * GREATEST(0, EXTRACT(EPOCH FROM (now() - e.salience_updated_at))) / ${halfLife * 3600})`
               : tx``
           } AS salience
           ${wantVector ? tx`, e.embedding::text AS embedding` : tx``}
-        FROM embeddings e
-        JOIN ${rowsFrom(tx as unknown as Sql, scoped, true)} r
-          ON r.namespace = e.row_namespace
-         AND r.type      = e.row_type
-         AND r.id        = e.row_id
-        WHERE e.row_namespace = ${input.namespace}
-          AND e.row_type      = ${input.type}
-          AND e.model         = ${input.model}
+        FROM best b
+        JOIN embeddings e
+          ON e.row_namespace = ${input.namespace} AND e.row_type = ${input.type} AND e.row_id = b.row_id
+        JOIN ${rowsFrom(t, scoped, true)} r
+          ON r.namespace = e.row_namespace AND r.type = e.row_type AND r.id = e.row_id
+        WHERE e.model = ${input.model}
           AND e.embedding IS NOT NULL
-          AND r.deleted_at IS NULL
-          AND 1 - (e.embedding <=> ${literal}::vector) >= ${threshold}
-          ${rowFilterSql(tx as unknown as Sql, ref, input.rowFilter)}
-        ORDER BY e.embedding <=> ${literal}::vector
+        ORDER BY b.dist, b.row_id
         LIMIT ${k}
       `
           ) as unknown as Promise<Array<KnnRow>>;
@@ -244,7 +301,8 @@ export class PgEmbeddingsStore implements EmbeddingsStore {
 
   async fetchEmbeddings(
     ids: ReadonlyArray<{ namespace: string; type: string; id: string }>,
-    model: string
+    model: string,
+    opts: { chunks?: boolean } = {}
   ): Promise<ReadonlyArray<EmbeddingsStoreFetchResult>> {
     if (ids.length === 0) return [];
     const sql = this.#sql as Sql;
@@ -291,12 +349,28 @@ export class PgEmbeddingsStore implements EmbeddingsStore {
       )
     ).flat();
 
+    const chunksOf = new Map<string, Float32Array[]>();
+    if (opts.chunks === true && rows.length > 0) {
+      const found = await sql<Array<{ k: string; embedding: string }>>`
+        SELECT c.row_namespace || '/' || c.row_type || '/' || c.row_id AS k, c.embedding::text AS embedding
+        FROM (VALUES ${sql(rows.map((r) => [r.row_namespace, r.row_type, r.row_id]))}) AS t(ns, ty, id)
+        JOIN embedding_chunks c ON c.row_namespace = t.ns AND c.row_type = t.ty AND c.row_id = t.id
+        WHERE c.model = ${model}
+        ORDER BY c.row_namespace, c.row_type, c.row_id, c.chunk_no
+      `;
+      for (const f of found)
+        chunksOf.set(f.k, [...(chunksOf.get(f.k) ?? []), parseVectorText(f.embedding)]);
+    }
+
     return rows.map((r) => ({
       namespace: r.row_namespace,
       type: r.row_type,
       id: r.row_id,
       row: r.body,
       vector: parseVectorText(r.embedding),
+      ...(opts.chunks === true
+        ? { chunks: chunksOf.get(`${r.row_namespace}/${r.row_type}/${r.row_id}`) ?? [] }
+        : {}),
       salience: r.salience
     }));
   }

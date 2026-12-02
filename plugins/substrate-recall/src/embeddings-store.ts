@@ -160,6 +160,8 @@ export interface EmbeddingsStoreFetchResult {
   id: string;
   row: Record<string, unknown>;
   vector: Float32Array;
+  /** The row's chunk vectors, present iff `fetchEmbeddings` was called with `chunks: true`. */
+  chunks?: Float32Array[];
   /** Per-row salience, the same signal `knnSearch` returns. `0` for never-reinforced rows. */
   salience: number;
 }
@@ -246,7 +248,9 @@ export interface EmbeddingsStore {
    */
   fetchEmbeddings(
     ids: ReadonlyArray<{ namespace: string; type: string; id: string }>,
-    model: string
+    model: string,
+    /** `chunks: true` adds each row's chunk vectors (`[]` for a row with none). */
+    opts?: { chunks?: boolean }
   ): Promise<ReadonlyArray<EmbeddingsStoreFetchResult>>;
 
   /**

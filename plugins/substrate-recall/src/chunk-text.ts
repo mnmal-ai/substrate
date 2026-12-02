@@ -11,18 +11,18 @@
 
 export interface ChunkOptions {
   /** Text at most this long gets no chunks. Default 1,800. */
-  single?: number;
+  single?: number | undefined;
   /** Window length in chars, before the handle prefix. Default 1,400. */
-  chars?: number;
+  chars?: number | undefined;
   /** Chars each window shares with the one before it. Default 200. */
-  overlap?: number;
+  overlap?: number | undefined;
   /** The longest first paragraph still treated as a handle. Default 300. */
-  headMax?: number;
+  headMax?: number | undefined;
   /**
    * The most windows one row gets, so a huge row cannot send the embedder an unbounded batch.
    * Text past the last window keeps only its keyword index. Default 32 (~38,000 chars).
    */
-  maxChunks?: number;
+  maxChunks?: number | undefined;
 }
 
 export const CHUNK_DEFAULTS = {
@@ -43,7 +43,9 @@ export function chunkText(text: string, opts: ChunkOptions = {}): string[] {
   const headMax = opts.headMax ?? CHUNK_DEFAULTS.headMax;
   const maxChunks = opts.maxChunks ?? CHUNK_DEFAULTS.maxChunks;
   if (overlap < 0 || overlap >= chars) {
-    throw new RangeError(`chunkText: overlap (${overlap}) must be at least 0 and below chars (${chars})`);
+    throw new RangeError(
+      `chunkText: overlap (${overlap}) must be at least 0 and below chars (${chars})`
+    );
   }
   if (text.length <= single) return [];
 

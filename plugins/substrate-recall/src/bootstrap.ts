@@ -37,6 +37,7 @@ import {
 import { FakeEmbedder } from '@mnmal-ai/substrate-embedder/fake';
 import type { Dataset, EdgesStore } from '@mnmal-ai/substrate-types';
 import { z } from 'zod';
+import { CHUNK_DEFAULTS } from './chunk-text.js';
 import type { ClusterStore, MemberRef } from './cluster-store.js';
 import type { EmbedStats } from './embed-stats.js';
 import type { EmbeddingsStore } from './embeddings-store.js';
@@ -138,6 +139,23 @@ const CrystalliseSchema = z
   })
   .strict();
 
+/** Chunk vectors for long rows: `false` for one vector per row, or window sizes (`chunkText`). */
+const ChunkingSchema = z.union([
+  z.literal(false),
+  z
+    .object({
+      single: z.number().int().positive().optional(),
+      chars: z.number().int().positive().optional(),
+      overlap: z.number().int().nonnegative().optional(),
+      headMax: z.number().int().nonnegative().optional(),
+      maxChunks: z.number().int().positive().optional()
+    })
+    .strict()
+    .refine((c) => (c.overlap ?? CHUNK_DEFAULTS.overlap) < (c.chars ?? CHUNK_DEFAULTS.chars), {
+      message: 'chunking.overlap must be below chunking.chars'
+    })
+]);
+
 export const RecallBootstrapConfigSchema = z
   .object({
     embedder: EmbedderSchema.optional(),
@@ -147,6 +165,7 @@ export const RecallBootstrapConfigSchema = z
     queryEmbedWaiting: z.number().int().nonnegative().default(64),
     recallInFlightPerCaller: z.number().int().positive().default(4),
     embedBackfillIntervalMs: z.number().int().nonnegative().default(60_000),
+    chunking: ChunkingSchema.optional(),
     hnswM: z.number().int().positive().default(16),
     hnswEfConstruction: z.number().int().positive().default(64),
     salience: SalienceSchema.default({ weight: 0, halfLifeHours: 168, spreadDamping: 0.3 }),
@@ -258,6 +277,7 @@ export const bootstrap = defineBootstrap.kernel<RecallBootstrapConfig, RecallHos
       queryEmbedWaiting: config.queryEmbedWaiting,
       recallInFlightPerCaller: config.recallInFlightPerCaller,
       embedBackfillIntervalMs: config.embedBackfillIntervalMs,
+      ...(config.chunking !== undefined ? { chunking: config.chunking } : {}),
       ...(deps.lexicalStore !== undefined ? { lexicalStore: deps.lexicalStore } : {}),
       store: deps.store,
       ...(deps.stats !== undefined ? { stats: deps.stats } : {}),

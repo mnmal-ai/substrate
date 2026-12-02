@@ -26,6 +26,7 @@ import type {
   PostWriteHook
 } from '@mnmal-ai/substrate-types';
 import { alignVectorDimensions } from './align-dimension.js';
+import type { ChunkOptions } from './chunk-text.js';
 import type { ClusterStore, MemberRef } from './cluster-store.js';
 import { type CrystalliseConfig, DEFAULT_CRYSTALLISE_CONFIG } from './crystallise-core.js';
 import { createCrystalliseGuard } from './crystallise-guard.js';
@@ -53,6 +54,7 @@ import { recallClustersMigration } from './migrations/0002_recall_clusters.js';
 import { type LexicalMigrationOptions, lexicalMigration } from './migrations/0003_lexical.js';
 import { embeddingsNullableVectorMigration } from './migrations/0004_embeddings_nullable_vector.js';
 import { rowIdCollationMigration } from './migrations/0005_row_id_collation.js';
+import { embeddingChunksMigration } from './migrations/0006_embedding_chunks.js';
 import {
   type ReadPolicyCheck,
   recallRouteHandler,
@@ -163,6 +165,12 @@ export interface RecallPluginConfig {
    * vector is missing or older than the row). 0 disables. Default 60000.
    */
   embedBackfillIntervalMs?: number;
+  /**
+   * Chunk vectors for long rows (`chunkText`): window sizes, or `false` for one vector per row.
+   * Default on, with `CHUNK_DEFAULTS`. Rows written before chunking get chunks on their next
+   * write or a reindex.
+   */
+  chunking?: ChunkOptions | false;
   store: EmbeddingsStore;
   /**
    * Store for the lexical arm. Absent → types declaring `lexical.source`
@@ -464,7 +472,8 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
       // Likewise applied with no `lexicalStore` wired. Keep ordered by id.
       lexicalMigration(cfg.lexicalMigration ?? {}),
       embeddingsNullableVectorMigration(),
-      rowIdCollationMigration()
+      rowIdCollationMigration(),
+      embeddingChunksMigration(cfg.migration ?? {})
     ],
 
     filterOperators:
@@ -673,7 +682,8 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
           embedder: cfg.embedder,
           store: cfg.store,
           stats,
-          ...(embedSourceContext !== undefined ? { embedSourceContext } : {})
+          ...(embedSourceContext !== undefined ? { embedSourceContext } : {}),
+          ...(cfg.chunking !== undefined ? { chunking: cfg.chunking } : {})
         };
         // Only the write path gets the cap; the re-embed (backfill) keeps the
         // embedder's own timeout, as before.

@@ -19,9 +19,9 @@ export interface EmbeddingsMigrationOptions {
   hnswEfConstruction?: number;
 }
 
-const DEFAULT_DIM = 768;
-const DEFAULT_HNSW_M = 16;
-const DEFAULT_HNSW_EF_CONSTRUCTION = 64;
+export const DEFAULT_DIM = 768;
+export const DEFAULT_HNSW_M = 16;
+export const DEFAULT_HNSW_EF_CONSTRUCTION = 64;
 
 function assertPositiveInt(name: string, value: number): void {
   if (!Number.isInteger(value) || value <= 0) {
