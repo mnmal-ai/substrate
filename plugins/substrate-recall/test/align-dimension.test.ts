@@ -74,6 +74,16 @@ describe.skipIf(POSTGRES_URL === undefined)('alignVectorDimensions', () => {
     );
   });
 
+  // A re-type resets a column to the type's default storage (EXTERNAL for vector): put MAIN back.
+  it('keeps both vector columns stored inline after re-typing them', async () => {
+    await alignVectorDimensions(sql, { dimension: 1024 });
+    const storage = await sql`SELECT c.relname AS t, a.attstorage AS s FROM pg_attribute a
+      JOIN pg_class c ON c.oid = a.attrelid
+      WHERE c.relname IN ('embeddings', 'embedding_chunks') AND a.attname = 'embedding'
+        AND c.relnamespace = current_schema()::regnamespace ORDER BY 1`;
+    expect(storage.map((r) => `${r.t}:${r.s}`)).toEqual(['embedding_chunks:m', 'embeddings:m']);
+  });
+
   it('leaves POPULATED chunks alone and says so', async () => {
     const v = `[${Array.from({ length: 768 }, () => 0.1).join(',')}]`;
     await sql.unsafe(

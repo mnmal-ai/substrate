@@ -156,3 +156,30 @@ describe.each(harnesses)('chunk vectors on $name', (h) => {
     );
   });
 });
+
+describe.skipIf(POSTGRES_URL === undefined)(
+  'unfiltered knn on pg drops deleted rows after the scan',
+  () => {
+    it('still returns k live rows when the k nearest rows are deleted', async () => {
+      const pg = new PgEmbeddingsStore({ sql: sql as ReturnType<typeof postgres> });
+      const db = sql as ReturnType<typeof postgres>;
+      const rowIds = ['d0', 'd1', 'd2', 'l0', 'l1', 'l2'];
+      await putRows(
+        db,
+        rowIds.map((id) => ({
+          namespace: NS,
+          type: TYPE,
+          id,
+          body: { id },
+          ...(id.startsWith('d') ? { deletedAt: new Date() } : {})
+        }))
+      );
+      for (const [i, id] of rowIds.entries()) await put(pg, id, vec(1 + i * 0.05));
+      expect(ids(await knn(pg, 3))).toEqual(['l0', 'l1', 'l2']);
+      // A row filter keeps the join inside the scan, and still skips them.
+      expect(
+        ids(await knn(pg, 3, { rowFilter: { id: { in: ['d0', 'l0', 'l1', 'l2'] } } }))
+      ).toEqual(['l0', 'l1', 'l2']);
+    });
+  }
+);

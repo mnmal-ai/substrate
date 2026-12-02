@@ -33,7 +33,8 @@ describe('createRecallPlugin', () => {
       '0003_lexical',
       '0004_embeddings_nullable_vector',
       '0005_row_id_collation',
-      '0006_embedding_chunks'
+      '0006_embedding_chunks',
+      '0007_vector_storage_main'
     ]);
     expect(Object.keys(plugin.filterOperators ?? {})).toContain('embeddingSimilar');
     expect(plugin.kernelRoutes).toEqual(

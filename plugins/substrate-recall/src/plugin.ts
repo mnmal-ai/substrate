@@ -55,6 +55,7 @@ import { type LexicalMigrationOptions, lexicalMigration } from './migrations/000
 import { embeddingsNullableVectorMigration } from './migrations/0004_embeddings_nullable_vector.js';
 import { rowIdCollationMigration } from './migrations/0005_row_id_collation.js';
 import { embeddingChunksMigration } from './migrations/0006_embedding_chunks.js';
+import { vectorStorageMainMigration } from './migrations/0007_vector_storage_main.js';
 import {
   type ReadPolicyCheck,
   recallRouteHandler,
@@ -477,7 +478,8 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
       lexicalMigration(cfg.lexicalMigration ?? {}),
       embeddingsNullableVectorMigration(),
       rowIdCollationMigration(),
-      embeddingChunksMigration(cfg.migration ?? {})
+      embeddingChunksMigration(cfg.migration ?? {}),
+      vectorStorageMainMigration()
     ],
 
     filterOperators:

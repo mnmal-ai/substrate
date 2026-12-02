@@ -52,6 +52,8 @@ export interface PgEmbeddingsStoreOptions {
 const DEFAULT_HNSW_EF_SEARCH = 200;
 /** Chunk hits fetched per requested row, since one row's chunks can be the k nearest. */
 const CHUNK_OVERFETCH = 4;
+/** Row-vector hits fetched per requested row on an unfiltered search, so deleted rows dropped after leave k. */
+const DELETED_HEADROOM = 2;
 
 function clampK(k: number): number {
   if (!Number.isFinite(k) || k < 1) return 1;
@@ -188,41 +190,53 @@ export class PgEmbeddingsStore implements EmbeddingsStore {
           // non-matching tuples than that can still return fewer than k rows.
           //
           //
-          // A row scores by the nearer of its own vector and its best chunk: two scans, each
-          // with the filters in-scan, merged per row. The chunk scan over-fetches, since one
-          // row's chunks can fill its first k slots.
+          // A row scores by the nearer of its own vector and its best chunk: two scans merged
+          // per row. The chunk scan over-fetches, since one row's chunks can fill its first k slots.
+          //
+          // With no row filter the scans read the vector tables alone and rows are joined only
+          // for the winners: joining the type table inside the scan builds every candidate row's
+          // body, which cost 4-5x the search itself. Deleted rows are dropped after, so the
+          // row-vector scan takes DELETED_HEADROOM x k. A row filter must hold inside the scan, or
+          // a selective one would leave fewer than k rows, so a filtered search keeps the join.
           //
           // The embedding is selected only when requested: serializing it to text
           // on every recall would tax the default path.
           const t = tx as unknown as Sql;
+          const filtered = input.rowFilter !== undefined;
+          const scanJoin = (a: 'e' | 'c') =>
+            filtered
+              ? tx`JOIN ${rowsFrom(t, scoped, true)} r
+                  ON r.namespace = ${tx.unsafe(a)}.row_namespace
+                 AND r.type = ${tx.unsafe(a)}.row_type
+                 AND r.id = ${tx.unsafe(a)}.row_id`
+              : tx``;
+          const scanRows = filtered
+            ? tx`AND r.deleted_at IS NULL ${rowFilterSql(t, ref, input.rowFilter)}`
+            : tx``;
           return guard(
             tx,
             tx`
         WITH hits AS (
           (SELECT e.row_id, e.embedding <=> ${literal}::vector AS dist
            FROM embeddings e
-           JOIN ${rowsFrom(t, scoped, true)} r
-             ON r.namespace = e.row_namespace AND r.type = e.row_type AND r.id = e.row_id
+           ${scanJoin('e')}
            WHERE e.row_namespace = ${input.namespace}
              AND e.row_type      = ${input.type}
              AND e.model         = ${input.model}
              AND e.embedding IS NOT NULL
-             AND r.deleted_at IS NULL
              AND 1 - (e.embedding <=> ${literal}::vector) >= ${threshold}
-             ${rowFilterSql(t, ref, input.rowFilter)}
+             ${scanRows}
            ORDER BY e.embedding <=> ${literal}::vector
-           LIMIT ${k})
+           LIMIT ${filtered ? k : k * DELETED_HEADROOM})
           UNION ALL
           (SELECT c.row_id, c.embedding <=> ${literal}::vector AS dist
            FROM embedding_chunks c
-           JOIN ${rowsFrom(t, scoped, true)} r
-             ON r.namespace = c.row_namespace AND r.type = c.row_type AND r.id = c.row_id
+           ${scanJoin('c')}
            WHERE c.row_namespace = ${input.namespace}
              AND c.row_type      = ${input.type}
              AND c.model         = ${input.model}
-             AND r.deleted_at IS NULL
              AND 1 - (c.embedding <=> ${literal}::vector) >= ${threshold}
-             ${rowFilterSql(t, ref, input.rowFilter)}
+             ${scanRows}
            ORDER BY c.embedding <=> ${literal}::vector
            LIMIT ${k * CHUNK_OVERFETCH})
         ),
@@ -243,6 +257,7 @@ export class PgEmbeddingsStore implements EmbeddingsStore {
           ON r.namespace = e.row_namespace AND r.type = e.row_type AND r.id = e.row_id
         WHERE e.model = ${input.model}
           AND e.embedding IS NOT NULL
+          AND r.deleted_at IS NULL
         ORDER BY b.dist, b.row_id
         LIMIT ${k}
       `
