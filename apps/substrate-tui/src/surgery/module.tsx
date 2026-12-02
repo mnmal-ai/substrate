@@ -1,7 +1,8 @@
 /**
  * The surgery commands: `/drop-namespace`, `/drop-type`, `/backfill`, `/normalise` and
  * `/reindex` each open the one `surgery` panel, which previews, then applies only once the exact
- * target is typed (tier 2). Stages: previewing → preview → applying → done | refused | stopped.
+ * target is typed (tier 2). A bare `/reindex` first opens the `reindexPick` panel (picker.ts):
+ * every embedded type with its row count, to pick from; enter hands the pick to `/reindex`. Stages: previewing → preview → applying → done | refused | stopped.
  * Every update after an await goes through `ours`, which writes only into the panel this op opened:
  * a closed panel, or a later command's, is never written by an earlier request.
  *
@@ -23,6 +24,16 @@ import { refusalOf } from '../admin/refusal.js';
 import type { TuiDeps } from '../deps.js';
 import { type Line, linesView } from '../lines.js';
 import { parseOp, type SurgeryCommand, type SurgeryOp, type TypeRef, targetOf } from './args.js';
+import {
+  initialPicker,
+  move,
+  type PickerState,
+  pickerLines,
+  selection,
+  toggleAll,
+  toggleAt,
+  withCount
+} from './picker.js';
 import { type Preview, type PreviewEnv, previewOf, refusalDetail } from './preview.js';
 import { runReindex, type TypeProgress } from './reindex.js';
 
@@ -37,7 +48,7 @@ export interface SurgeryState {
   readonly stopping: boolean;
 }
 
-type Panels = { surgery: SurgeryState };
+type Panels = { surgery: SurgeryState; reindexPick: PickerState };
 type Ctx = ModuleCtx<Panels>;
 
 const line = (text: string, tone?: Line['tone']): Line => ({
@@ -50,7 +61,7 @@ const SUMMARY: Record<SurgeryCommand, string> = {
   'drop-type': 'delete every row of a type (admin; previews first, then type the target)',
   backfill: 'write a field from a JSON file of row id → value (admin)',
   normalise: "migrate a field's aliases to their canonical values (admin)",
-  reindex: 're-embed every row of the embedded types, page by page (admin)'
+  reindex: 're-embed the embedded types you pick, or name, page by page (admin)'
 };
 
 const name = (t: TypeRef) => `${t.namespace}/${t.type}`;
@@ -155,7 +166,56 @@ export function surgeryModule(
     return open;
   };
 
+  /** Bare `/reindex`: every embedded type with its row count, to pick from. */
+  async function openPicker(ctx: Ctx): Promise<void> {
+    ctx.open('reindexPick', initialPicker([]));
+    let types: readonly TypeRef[];
+    try {
+      const s = await deps.admin.run(({ client }) =>
+        client.admin.embedStats({ signal: ctx.signal })
+      );
+      if (s.enabled !== true || s.embeddedTypes === undefined) {
+        const note =
+          s.enabled !== true
+            ? 'the server has no embedder enabled'
+            : 'the server did not report its embedded types';
+        ctx.update('reindexPick', (x) => ({ ...x, note }));
+        return;
+      }
+      types = s.embeddedTypes;
+    } catch (err) {
+      const r = refusalOf(err);
+      ctx.update('reindexPick', (x) => ({ ...x, note: `${r.code}: ${r.message}` }));
+      return;
+    }
+    ctx.update('reindexPick', () => initialPicker(types));
+    // One count at a time, through the session that will run the reindex; `—` when unreadable.
+    for (const ref of types) {
+      const key = name(ref);
+      let count: number | null = null;
+      try {
+        const env = await deps.admin.run(({ client }) =>
+          client.query(
+            { [key]: { params: { count: true }, fields: { id: true } } },
+            { signal: ctx.signal }
+          )
+        );
+        const got = (env as { data?: Record<string, { count?: unknown }> }).data?.[key]?.count;
+        count = typeof got === 'number' ? got : null;
+      } catch {
+        count = null;
+      }
+      let open = false;
+      ctx.update('reindexPick', (x) => {
+        open = true;
+        return withCount(x, ref, count);
+      });
+      if (!open) return;
+    }
+  }
+
   async function open(command: SurgeryCommand, args: readonly string[], ctx: Ctx): Promise<void> {
+    if (command === 'reindex' && args.length === 0) return openPicker(ctx);
     const op = parseOp(command, args);
     if ('error' in op) {
       ctx.print(op.error, 'error');
@@ -438,6 +498,43 @@ export function surgeryModule(
       command
     ),
     panels: {
+      reindexPick: {
+        view: ({ state, theme, size }) =>
+          linesView(
+            pickerLines(
+              state,
+              Math.max(1, size.columns - 2),
+              theme.glyph.cursor,
+              theme.glyph.title
+            ),
+            theme
+          ),
+        keymap: [
+          { key: 'up', act: 'up' },
+          { key: 'k', act: 'up' },
+          { key: 'down', act: 'down' },
+          { key: 'j', act: 'down' },
+          { key: ' ', act: 'toggle' },
+          { key: 'a', act: 'all' },
+          { key: 'enter', act: 'review' }
+        ],
+        on: {
+          up: (s) => move(s, -1),
+          down: (s) => move(s, 1),
+          toggle: (s) => (s.note === null ? toggleAt(s) : undefined),
+          all: (s) => (s.note === null ? toggleAll(s) : undefined),
+          review: (s, ctx) => {
+            if (s.note !== null) return undefined;
+            const picked = selection(s);
+            if (picked.length === 0) {
+              ctx.print('select at least one type — space toggles, a selects all', 'warn');
+              return undefined;
+            }
+            void open('reindex', picked.map(name), ctx);
+            return undefined;
+          }
+        }
+      },
       surgery: {
         view: ({ state, theme, size }) => surgeryView(state, theme, size),
         submit: (s, typed, ctx) => {
@@ -456,6 +553,16 @@ export function surgeryModule(
       const off = deps.admin.onChange((st) => {
         if (st.kind !== 'locked') return;
         generation++;
+        let picking = false;
+        ctx.update('reindexPick', (x) => {
+          picking = true;
+          return x;
+        });
+        if (picking) {
+          ctx.close();
+          ctx.print('reindex picker closed — admin locked', 'warn');
+          return;
+        }
         let open = false;
         let inFlight: SurgeryOp | null = null;
         ctx.update('surgery', (s) => {
