@@ -46,6 +46,10 @@ function surgeryApp(
     /** Thrown by every drop/normalise APPLY call, after any hold. */
     applyError?: unknown;
     size?: [number, number];
+    /** What embed-stats reports; default journal/Memory alone. */
+    embedded?: { namespace: string; type: string }[];
+    /** Row counts by `ns/Type`; a type absent here answers its count query with a refusal. */
+    rowCounts?: Record<string, number>;
   } = {}
 ) {
   const calls: unknown[][] = [];
@@ -116,7 +120,7 @@ function surgeryApp(
           },
           embedStats: async () => ({
             enabled: true,
-            embeddedTypes: [{ namespace: 'journal', type: 'Memory' }]
+            embeddedTypes: over.embedded ?? [{ namespace: 'journal', type: 'Memory' }]
           }),
           reindexPage: async (i: { cursor?: string }) => {
             reindexN++;
@@ -135,6 +139,14 @@ function surgeryApp(
               ...(more ? { nextCursor: `c${reindexN}` } : {})
             };
           }
+        },
+        query: async (frame: Record<string, unknown>) => {
+          const key = Object.keys(frame)[0] as string;
+          calls.push(['query', key]);
+          const n = over.rowCounts?.[key];
+          return n === undefined
+            ? { data: {}, errors: [{ code: 'policy_denied', message: 'no read', path: [key] }] }
+            : { data: { [key]: { count: n } } };
         },
         close: async () => {}
       }) as unknown as SubstrateClient
@@ -189,6 +201,70 @@ function surgeryApp(
     }
   };
 }
+
+describe('surgery: the /reindex picker', () => {
+  const EMBEDDED = [
+    { namespace: 'journal', type: 'Memory' },
+    { namespace: 'cortext', type: 'Todo' },
+    { namespace: 'cortext', type: 'AgentRule' }
+  ];
+  const COUNTS = { 'journal/Memory': 12, 'cortext/Todo': 2129 };
+
+  it('a bare /reindex lists every embedded type by namespace with its row count, nothing selected', async () => {
+    const app = surgeryApp({ embedded: EMBEDDED, rowCounts: COUNTS });
+    await type(app, ...'/reindex', ENTER);
+    await tick(120);
+    const f = app.frame();
+    expect(f).toContain('reindex › 0 selected · 0 rows');
+    expect(f).toMatch(/── cortext ── 2 types/);
+    expect(f).toMatch(/\[ \] Todo\s+2,129/);
+    expect(f).toMatch(/\[ \] AgentRule\s+—/);
+    expect(f).toMatch(/\[ \] Memory\s+12/);
+    expect(app.calls.filter((c) => c[0] === 'reindexPage')).toEqual([]);
+  });
+
+  it('space on a heading selects its namespace, and enter reviews and runs only the selection', async () => {
+    const app = surgeryApp({ embedded: EMBEDDED, rowCounts: COUNTS });
+    await type(app, ...'/reindex', ENTER);
+    await tick(120);
+    await type(app, ' ');
+    expect(app.frame()).toContain('2 selected · 2,129+ rows');
+    await type(app, ENTER);
+    await tick(120);
+    expect(app.frame()).toContain('will re-embed 2 type(s): cortext/AgentRule, cortext/Todo');
+    await type(app, ...'reindex', ENTER);
+    await tick(150);
+    const pages = app.calls.filter((c) => c[0] === 'reindexPage').map((c) => c[1]);
+    expect(pages.map((p) => (p as { type: string }).type)).toEqual(['AgentRule', 'Todo']);
+  });
+
+  it('a toggles every type; enter with nothing selected says so and runs nothing', async () => {
+    const app = surgeryApp({ embedded: EMBEDDED, rowCounts: COUNTS });
+    await type(app, ...'/reindex', ENTER);
+    await tick(120);
+    await type(app, 'a');
+    expect(app.frame()).toContain('3 selected');
+    await type(app, 'a', ENTER);
+    await tick(60);
+    expect(app.frame()).toContain('select at least one type');
+    expect(app.calls.filter((c) => c[0] === 'reindexPage')).toEqual([]);
+  });
+
+  it('esc closes the picker, and a lock closes it too', async () => {
+    const app = surgeryApp({ embedded: EMBEDDED, rowCounts: COUNTS });
+    await type(app, ...'/reindex', ENTER);
+    await tick(120);
+    await type(app, ESC);
+    await tick(40);
+    expect(app.frame()).not.toContain('reindex ›');
+    await type(app, ...'/reindex', ENTER);
+    await tick(120);
+    app.admin.lock('test');
+    await tick(40);
+    expect(app.frame()).not.toContain('reindex ›');
+    expect(app.printed()).toContain('reindex picker closed — admin locked');
+  });
+});
 
 describe('surgery', () => {
   it('the surgery commands are unavailable while locked', async () => {
@@ -265,7 +341,7 @@ describe('surgery', () => {
 
   it('a lock mid-reindex closes the panel and requests no further page', async () => {
     const app = surgeryApp({ reindexPages: 5, holdEachPage: true });
-    await type(app, ...'/reindex', ENTER);
+    await type(app, ...'/reindex journal/Memory', ENTER);
     await tick(80);
     await type(app, ...'reindex', ENTER);
     await app.releasePage();
@@ -328,7 +404,7 @@ describe('surgery', () => {
   });
   it('opening another panel mid-reindex stops it after its page and never writes the new panel', async () => {
     const app = surgeryApp({ reindexPages: 5, holdEachPage: true });
-    await type(app, ...'/reindex', ENTER);
+    await type(app, ...'/reindex journal/Memory', ENTER);
     await tick(80);
     await type(app, ...'reindex', ENTER);
     await tick(40);
@@ -344,7 +420,7 @@ describe('surgery', () => {
 
   it('a surgery command mid-reindex is unavailable: one surgery write at a time', async () => {
     const app = surgeryApp({ reindexPages: 2, holdEachPage: true });
-    await type(app, ...'/reindex', ENTER);
+    await type(app, ...'/reindex journal/Memory', ENTER);
     await tick(80);
     await type(app, ...'reindex', ENTER);
     await tick(40);
@@ -415,7 +491,7 @@ describe('surgery', () => {
 
   it('surgery commands are available again after a reindex stopped by esc', async () => {
     const app = surgeryApp({ reindexPages: 5, holdEachPage: true });
-    await type(app, ...'/reindex', ENTER);
+    await type(app, ...'/reindex journal/Memory', ENTER);
     await tick(80);
     await type(app, ...'reindex', ENTER);
     await tick(40);
