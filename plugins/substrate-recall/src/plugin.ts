@@ -76,11 +76,16 @@ export const DEFAULT_WRITE_EMBED_TIMEOUT_MS = 30_000;
 
 /** `embedder` with `timeoutMs` applied to every call that does not set its own. */
 function withEmbedTimeout(embedder: Embedder, timeoutMs: number): Embedder {
+  const timed = (opts?: Parameters<Embedder['embed']>[1]) => ({
+    ...opts,
+    timeoutMs: opts?.timeoutMs ?? timeoutMs
+  });
+  const many = embedder.embedMany?.bind(embedder);
   return {
     modelId: embedder.modelId,
     dimension: embedder.dimension,
-    embed: (text, opts) =>
-      embedder.embed(text, { ...opts, timeoutMs: opts?.timeoutMs ?? timeoutMs })
+    embed: (text, opts) => embedder.embed(text, timed(opts)),
+    ...(many !== undefined ? { embedMany: (texts, opts) => many(texts, timed(opts)) } : {})
   };
 }
 

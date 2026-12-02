@@ -27,6 +27,12 @@ export interface Embedder {
    * to user (read-path).
    */
   embed(text: string, opts?: EmbedOptions): Promise<Float32Array>;
+
+  /**
+   * Embed several texts in one call, returning one vector per text in order. Optional: a caller
+   * without it embeds the texts one at a time. Throws as `embed` does; one failure fails the call.
+   */
+  embedMany?(texts: readonly string[], opts?: EmbedOptions): Promise<Float32Array[]>;
 }
 
 export interface EmbedOptions {

@@ -458,3 +458,45 @@ describe('embedAndStore — ids and write ordering', () => {
     expect(Array.from(hit?.vector ?? [])).toEqual([0, 1]);
   });
 });
+
+describe('embedAndStore chunk vectors', () => {
+  const longText = `Handle line\n\n${Array.from({ length: 700 }, (_, i) => `w${i}`).join(' ')}`;
+
+  it('embeds a long row and its chunks in one batched call and upserts both', async () => {
+    const embedder = new FakeEmbedder({ dimension: 4 });
+    const many = vi.spyOn(embedder, 'embedMany');
+    const { store, upserts } = makeStore();
+    await embedAndStore({ id: 'r1', body: longText }, { namespace: 'n', type: 'T', fields: ['body'], embedder, store });
+    expect(many).toHaveBeenCalledTimes(1);
+    const sent = many.mock.calls[0]?.[0] as readonly string[];
+    expect(sent[0]).toBe(longText);
+    expect(sent.length).toBeGreaterThan(2);
+    expect(sent.slice(1).every((t) => t.startsWith('Handle line\n\n'))).toBe(true);
+    expect(upserts).toHaveLength(1);
+    expect(Array.from(upserts[0]?.vector ?? [])).toEqual(Array.from(await embedder.embed(longText)));
+    expect(upserts[0]?.chunks?.length).toBe(sent.length - 1);
+    expect(Array.from(upserts[0]?.chunks?.[0] ?? [])).toEqual(Array.from(await embedder.embed(sent[1] as string)));
+  });
+
+  it('upserts a short row with no chunks and one plain embed', async () => {
+    const embedder = new FakeEmbedder({ dimension: 4 });
+    const many = vi.spyOn(embedder, 'embedMany');
+    const { store, upserts } = makeStore();
+    await embedAndStore({ id: 'r2', body: 'short' }, { namespace: 'n', type: 'T', fields: ['body'], embedder, store });
+    expect(many).not.toHaveBeenCalled();
+    expect(upserts[0]?.chunks).toEqual([]);
+  });
+
+  it('skips chunking when it is turned off, and embeds one at a time without embedMany', async () => {
+    const embedder = new FakeEmbedder({ dimension: 4 });
+    const { store, upserts } = makeStore();
+    await embedAndStore({ id: 'r3', body: longText }, { namespace: 'n', type: 'T', fields: ['body'], embedder, store, chunking: false });
+    expect(upserts[0]?.chunks).toEqual([]);
+
+    const plain = { modelId: embedder.modelId, dimension: 4, embed: vi.fn((t: string) => embedder.embed(t)) };
+    const second = makeStore();
+    await embedAndStore({ id: 'r4', body: longText }, { namespace: 'n', type: 'T', fields: ['body'], embedder: plain, store: second.store });
+    expect(plain.embed.mock.calls.length).toBe(1 + (second.upserts[0]?.chunks?.length ?? 0));
+    expect(second.upserts[0]?.chunks?.length).toBeGreaterThan(1);
+  });
+});

@@ -9,6 +9,7 @@
  */
 import type { Embedder } from '@mnmal-ai/substrate-embedder';
 import type { EmbedSourceContext, PostWriteHook, Row } from '@mnmal-ai/substrate-types';
+import { type ChunkOptions, chunkText } from './chunk-text.js';
 import type { EmbedStats } from './embed-stats.js';
 import type { EmbeddingsStore } from './embeddings-store.js';
 
@@ -40,6 +41,16 @@ export interface EmbedAndStoreOptions {
   embedder: Embedder;
   store: EmbeddingsStore;
   stats?: EmbedStats;
+  /** Window sizes for a long row's chunk vectors (`chunkText`), or `false` for none. Default on. */
+  chunking?: ChunkOptions | false;
+}
+
+/** `texts` embedded in one `embedMany` call where the embedder has it, else one at a time. */
+async function embedAll(embedder: Embedder, texts: readonly string[]): Promise<Float32Array[]> {
+  if (embedder.embedMany !== undefined) return embedder.embedMany(texts);
+  const out: Float32Array[] = [];
+  for (const t of texts) out.push(await embedder.embed(t));
+  return out;
 }
 
 /**
@@ -100,12 +111,17 @@ export async function embedRowReporting(
       return { status: 'unindexable' };
     }
 
-    const vector = await opts.embedder.embed(source);
+    const windows = opts.chunking === false ? [] : chunkText(source, opts.chunking);
+    const [vector, ...chunks] =
+      windows.length === 0
+        ? [await opts.embedder.embed(source)]
+        : await embedAll(opts.embedder, [source, ...windows]);
     await opts.store.upsert({
       rowNamespace: opts.namespace,
       rowType: opts.type,
       rowId: id,
-      vector,
+      vector: vector as Float32Array,
+      chunks,
       model: opts.embedder.modelId,
       now
     });
