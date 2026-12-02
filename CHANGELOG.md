@@ -2,6 +2,32 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.0.0-beta.22 (2026-12-02)
+
+Changes since 1.0.0-beta.21. Recall now covers the whole of a long row. Migration `0006_embedding_chunks` adds one table beside `embeddings`. It applies on boot, and it needs the `vector` extension, which recall already uses. Rows written before this release get their chunk vectors on their next write or a reindex (`POST /substrate/v1/embed/reindex`). Until then they are found as before.
+
+### Added
+
+- **Chunk vectors for long rows (#371).** The embedder reads only the start of a row (about 2,000 characters for bge-base), so a passage deep inside a long row could not be matched by meaning. A row whose embed text runs past 1,800 characters now also gets a vector per 1,400-character window of it.
+  - Windows overlap by 200 characters, and each is prefixed with the row's first paragraph when that paragraph is short. A row gets at most 32 windows; text past that is covered only by keyword search.
+  - Recall scores a row by the nearer of its own vector and its best window, in the dense arm, the `embeddingSimilar` filter and the `threshold` check on keyword-only hits.
+  - In an offline eval on paraphrased questions about passages deep in long rows, hybrid recall's top-10 hit rate went from 0.72 to 0.84.
+  - Set `chunking: false` in the recall config for one vector per row, or give window sizes.
+- **`Embedder.embedMany` (#371).** An optional batch call. Ollama sends one `/api/embed` request with an input array, and the write path embeds a long row and its windows together, at most 16 texts per request.
+
+### Changed
+
+- **`migrate-store` copies `embedding_chunks` (#371),** and a restart empties its target with `TRUNCATE ... CASCADE`.
+- **The boot-time vector dimension check covers `embedding_chunks` (#371).** It re-types the column with `embeddings` when the embedder's dimension changes.
+
+### Fixed
+
+- **A renamed key shows its name in the TUI's `/keys` table (#370).** A row for an `agent@host` kid was drawn from the kid alone, so a rename looked as if it had not happened. A name that differs from both the kid and the label shown now follows it, dimmed.
+
+### Dependencies
+
+- `cross-spawn` 7.0.6 to 7.1.2 (#369), which fixes three Windows-only command and argument injection advisories.
+
 ## 1.0.0-beta.21 (2026-12-01)
 
 Changes since 1.0.0-beta.20. This release lets the TUI rename a key and copy a minted join token cleanly, and drops a redundant read from every generated `get<Type>`.
