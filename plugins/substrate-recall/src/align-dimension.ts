@@ -57,6 +57,9 @@ async function isEmpty(s: Sql, table: string, column: string): Promise<boolean> 
   return (rows[0] as { empty: boolean } | undefined)?.empty === true;
 }
 
+/** Tables whose vectors are stored inline (migration 0007_vector_storage_main). */
+const INLINE = new Set(['embeddings', 'embedding_chunks']);
+
 async function alignColumn(
   s: Sql,
   table: string,
@@ -70,6 +73,9 @@ async function alignColumn(
   await s.unsafe(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
   if (!(await isEmpty(s, table, column))) return { state: 'populated', found };
   await s.unsafe(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE vector(${dimension})`);
+  // A re-type resets the column to the type's default storage (EXTERNAL for vector).
+  if (INLINE.has(table))
+    await s.unsafe(`ALTER TABLE ${table} ALTER COLUMN ${column} SET STORAGE MAIN`);
   if (after !== undefined) await after();
   return { state: 'aligned', found };
 }
