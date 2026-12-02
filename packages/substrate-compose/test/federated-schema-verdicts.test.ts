@@ -91,7 +91,7 @@ describe('GET /substrate/v1/federated-schema + _enumVerdicts', () => {
   });
 });
 
-describe('the verdict probe runs only for a caller that can read _system', () => {
+describe('the verdict probe runs only for a caller the verdicts admit: read and admin on _system', () => {
   // The engine records every refused frame in /substrate/v1/errors, so probing on behalf of a caller
   // that is certain to be refused logged one error per fresh non-admin client.
   function spyEngine(): { engine: Engine; calls: () => number } {
@@ -125,12 +125,40 @@ describe('the verdict probe runs only for a caller that can read _system', () =>
     expect(calls()).toBe(0);
   });
 
-  it('probes for an identity that can read _system, explicitly or by wildcard', async () => {
-    for (const grants of [{ _system: ['read', 'admin'] }, { '*': ['read'] }]) {
+  // The verdicts sit under the admin gate: reading _system without admin is refused every time.
+  it('skips it for a caller that reads _system without admin, explicitly or by wildcard', async () => {
+    for (const grants of [{ _system: ['read', 'mutate'] }, { '*': ['read'] }]) {
+      const { engine, calls } = spyEngine();
+      const res = await federatedSchemaRoute(engine)(as(grants) as never);
+      expect(calls()).toBe(0);
+      expect('_enumVerdicts' in (JSON.parse(String(res.body)) as object)).toBe(false);
+    }
+  });
+
+  it('probes for a caller holding read and admin on _system, explicitly or by wildcard', async () => {
+    for (const grants of [{ _system: ['read', 'admin'] }, { '*': ['read', 'admin'] }]) {
       const { engine, calls } = spyEngine();
       const res = await federatedSchemaRoute(engine)(as(grants) as never);
       expect(calls()).toBe(1);
       expect('_enumVerdicts' in (JSON.parse(String(res.body)) as object)).toBe(true);
     }
+  });
+
+  it('asks for the configured admin capability, not the literal admin', async () => {
+    const { engine, calls } = spyEngine();
+    await federatedSchemaRoute(
+      engine,
+      undefined,
+      undefined,
+      'root'
+    )(as({ _system: ['read', 'admin'] }) as never);
+    expect(calls()).toBe(0);
+    await federatedSchemaRoute(
+      engine,
+      undefined,
+      undefined,
+      'root'
+    )(as({ _system: ['read', 'root'] }) as never);
+    expect(calls()).toBe(1);
   });
 });

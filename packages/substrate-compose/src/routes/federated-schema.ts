@@ -3,7 +3,7 @@
  * (§4.7), narrowed to the namespaces the caller's grant names. Shape: `Record<ns, Schema>`. Clients that drive multi-ns
  * frames call this at cold-start to build their `nsIndex` map.
  *
- * Plus, when the caller may read them, enum verification verdicts under the
+ * Plus, when the caller may read them (read and admin on `_system`), enum verification verdicts under the
  * `_enumVerdicts` key: per-field {@link EnumVerdictView} from
  * `_system/EnumCheckVerdict` rows.
  */
@@ -35,14 +35,16 @@ export interface EnumVerdictView {
 export function federatedSchemaRoute(
   engine: Engine,
   trustedProxies?: Set<string>,
-  authEnabled?: boolean
+  authEnabled?: boolean,
+  /** The capability `_system/EnumCheckVerdict`'s admin gate asks for. */
+  adminCapability = 'admin'
 ): HttpHandler {
   return async (req) => {
     // Only the namespaces the caller holds something in.
     const schema = Object.fromEntries(
       Object.entries(engine.federatedSchema()).filter(([ns]) => seesNamespace(req.identity, ns))
     );
-    const verdicts = await readVerdicts(engine, req, trustedProxies, authEnabled);
+    const verdicts = await readVerdicts(engine, req, trustedProxies, authEnabled, adminCapability);
     if (verdicts === null) return jsonResponse(200, schema);
     return jsonResponse(200, { ...schema, _enumVerdicts: verdicts });
   };
@@ -58,13 +60,18 @@ async function readVerdicts(
   engine: Engine,
   req: Parameters<HttpHandler>[0],
   trustedProxies: Set<string> | undefined,
-  authEnabled: boolean | undefined
+  authEnabled: boolean | undefined,
+  adminCapability: string
 ): Promise<Record<string, EnumVerdictView> | null> {
   // Don't probe for a caller whose grant is certain to be refused: the engine records every
-  // refused frame in /substrate/v1/errors, so each fresh non-admin client logged one. A caller
-  // with no grant at all is still asked, since how that resolves is the engine's call.
+  // refused frame in /substrate/v1/errors, so each schema fetch by such a client logged one. The
+  // verdicts sit under the admin gate, so that is any caller without both read and admin on
+  // _system. A caller with no grant at all is still asked, since how that resolves is the engine's.
   const grant = grantOf(req.identity);
-  if (grant !== null && !grantedIn(grant, '_system').includes('read')) return null;
+  if (grant !== null) {
+    const held = grantedIn(grant, '_system');
+    if (!held.includes('read') || !held.includes(adminCapability)) return null;
+  }
   try {
     const envelope = await engine.query({
       frame: {

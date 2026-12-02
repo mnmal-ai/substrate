@@ -161,7 +161,7 @@ export async function registerCoreRoutes(args: CoreRoutesArgs): Promise<{
   server.route(
     'GET',
     '/substrate/v1/federated-schema',
-    gate(federatedSchemaRoute(engine, trustedProxies, auth !== undefined), 'read')
+    gate(federatedSchemaRoute(engine, trustedProxies, auth !== undefined, adminCapability), 'read')
   );
   server.route(
     'GET',
