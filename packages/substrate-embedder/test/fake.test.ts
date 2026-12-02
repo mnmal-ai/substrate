@@ -34,4 +34,13 @@ describe('FakeEmbedder', () => {
     const v = await e.embed('');
     expect(v.length).toBe(8);
   });
+
+  it('embedMany returns what embed returns for each text, in order', async () => {
+    const e = new FakeEmbedder({ dimension: 8 });
+    const many = await e.embedMany(['a', 'b']);
+    expect(many.map((v) => Array.from(v))).toEqual([
+      Array.from(await e.embed('a')),
+      Array.from(await e.embed('b'))
+    ]);
+  });
 });

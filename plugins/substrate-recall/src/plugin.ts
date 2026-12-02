@@ -26,6 +26,7 @@ import type {
   PostWriteHook
 } from '@mnmal-ai/substrate-types';
 import { alignVectorDimensions } from './align-dimension.js';
+import type { ChunkOptions } from './chunk-text.js';
 import type { ClusterStore, MemberRef } from './cluster-store.js';
 import { type CrystalliseConfig, DEFAULT_CRYSTALLISE_CONFIG } from './crystallise-core.js';
 import { createCrystalliseGuard } from './crystallise-guard.js';
@@ -53,6 +54,7 @@ import { recallClustersMigration } from './migrations/0002_recall_clusters.js';
 import { type LexicalMigrationOptions, lexicalMigration } from './migrations/0003_lexical.js';
 import { embeddingsNullableVectorMigration } from './migrations/0004_embeddings_nullable_vector.js';
 import { rowIdCollationMigration } from './migrations/0005_row_id_collation.js';
+import { embeddingChunksMigration } from './migrations/0006_embedding_chunks.js';
 import {
   type ReadPolicyCheck,
   recallRouteHandler,
@@ -76,11 +78,16 @@ export const DEFAULT_WRITE_EMBED_TIMEOUT_MS = 30_000;
 
 /** `embedder` with `timeoutMs` applied to every call that does not set its own. */
 function withEmbedTimeout(embedder: Embedder, timeoutMs: number): Embedder {
+  const timed = (opts?: Parameters<Embedder['embed']>[1]) => ({
+    ...opts,
+    timeoutMs: opts?.timeoutMs ?? timeoutMs
+  });
+  const many = embedder.embedMany?.bind(embedder);
   return {
     modelId: embedder.modelId,
     dimension: embedder.dimension,
-    embed: (text, opts) =>
-      embedder.embed(text, { ...opts, timeoutMs: opts?.timeoutMs ?? timeoutMs })
+    embed: (text, opts) => embedder.embed(text, timed(opts)),
+    ...(many !== undefined ? { embedMany: (texts, opts) => many(texts, timed(opts)) } : {})
   };
 }
 
@@ -158,6 +165,12 @@ export interface RecallPluginConfig {
    * vector is missing or older than the row). 0 disables. Default 60000.
    */
   embedBackfillIntervalMs?: number;
+  /**
+   * Chunk vectors for long rows (`chunkText`): window sizes, or `false` for one vector per row.
+   * Default on, with `CHUNK_DEFAULTS`. Rows written before chunking get chunks on their next
+   * write or a reindex.
+   */
+  chunking?: ChunkOptions | false;
   store: EmbeddingsStore;
   /**
    * Store for the lexical arm. Absent → types declaring `lexical.source`
@@ -363,7 +376,13 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
   return {
     name: 'substrate-recall',
     contractVersion: '>=1.0.0-alpha.0 <2.0.0',
-    storeTables: ['embeddings', 'lexical', 'recall_clusters', 'recall_cluster_members'],
+    storeTables: [
+      'embeddings',
+      'embedding_chunks',
+      'lexical',
+      'recall_clusters',
+      'recall_cluster_members'
+    ],
 
     // Every boot, not once: migrations are recorded by id, so a store
     // whose first boot had no embedder kept the 768 default forever. Only
@@ -382,15 +401,13 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
             : {})
         }
       );
-      for (const [column, state] of [
-        ['embeddings.embedding', report.embeddings],
-        ['recall_clusters.centroid', report.centroids]
+      for (const [column, state, found] of [
+        ['embeddings.embedding', report.embeddings, report.found.embeddings],
+        ['embedding_chunks.embedding', report.chunks, report.found.chunks],
+        ['recall_clusters.centroid', report.centroids, report.found.centroids]
       ] as const) {
         if (state !== 'populated') continue;
         dimensionMismatch = true;
-        const found = column.startsWith('embeddings')
-          ? report.found.embeddings
-          : report.found.centroids;
         ctx.metric('recall_dimension_mismatch', {
           column,
           stored: found,
@@ -459,7 +476,8 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
       // Likewise applied with no `lexicalStore` wired. Keep ordered by id.
       lexicalMigration(cfg.lexicalMigration ?? {}),
       embeddingsNullableVectorMigration(),
-      rowIdCollationMigration()
+      rowIdCollationMigration(),
+      embeddingChunksMigration(cfg.migration ?? {})
     ],
 
     filterOperators:
@@ -668,7 +686,8 @@ export function createRecallPlugin(cfg: RecallPluginConfig): KernelPlugin {
           embedder: cfg.embedder,
           store: cfg.store,
           stats,
-          ...(embedSourceContext !== undefined ? { embedSourceContext } : {})
+          ...(embedSourceContext !== undefined ? { embedSourceContext } : {}),
+          ...(cfg.chunking !== undefined ? { chunking: cfg.chunking } : {})
         };
         // Only the write path gets the cap; the re-embed (backfill) keeps the
         // embedder's own timeout, as before.

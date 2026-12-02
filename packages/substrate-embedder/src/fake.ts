@@ -22,6 +22,10 @@ export class FakeEmbedder implements Embedder {
     this.modelId = `fake:v1:${this.dimension}`;
   }
 
+  async embedMany(texts: readonly string[]): Promise<Float32Array[]> {
+    return Promise.all(texts.map((t) => this.embed(t)));
+  }
+
   async embed(text: string): Promise<Float32Array> {
     // Seed a deterministic byte stream from a stable hash of the input.
     // Expand via repeated SHA-256 with an incrementing counter so the byte

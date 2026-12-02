@@ -49,6 +49,43 @@ describe('OllamaEmbedder', () => {
     });
   });
 
+  it('embedMany: POSTs one /api/embed with the input array and returns a vector per text, in order', async () => {
+    const seen: unknown[] = [];
+    server.use(
+      http.post('http://localhost:11434/api/embed', async ({ request }) => {
+        const body = (await request.json()) as { input: string[] };
+        seen.push(body);
+        return HttpResponse.json({ embeddings: body.input.map((_, i) => [i, i, i, i]) });
+      })
+    );
+    const e = new OllamaEmbedder({ baseUrl: 'http://localhost:11434', model: 'm', dimension: 4 });
+    const vs = await e.embedMany(['a', 'b', 'c']);
+    expect(vs.map((v) => Array.from(v))).toEqual([
+      [0, 0, 0, 0],
+      [1, 1, 1, 1],
+      [2, 2, 2, 2]
+    ]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ input: ['a', 'b', 'c'], truncate: true });
+    expect(await e.embedMany([])).toEqual([]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('embedMany: a reply with the wrong number of vectors is invalid_response', async () => {
+    server.use(
+      http.post('http://localhost:11434/api/embed', () =>
+        HttpResponse.json({ embeddings: [[1, 2, 3, 4]] })
+      )
+    );
+    const e = new OllamaEmbedder({ baseUrl: 'http://localhost:11434', model: 'm', dimension: 4 });
+    await expect(e.embedMany(['a', 'b'])).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof EmbedError &&
+        err.code === 'invalid_response' &&
+        /2 inputs, got 1/.test(err.message)
+    );
+  });
+
   it('embed: throws EmbedError(unavailable) on network error', async () => {
     server.use(http.post('http://localhost:11434/api/embed', () => HttpResponse.error()));
     const e = new OllamaEmbedder({

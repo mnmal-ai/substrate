@@ -352,7 +352,9 @@ async function restartIfStarted(tsql: Sql, plan: CopyPlan): Promise<boolean> {
   await tsql.begin(async (tx) => {
     const t = tx as unknown as Sql;
     await deleteTargetRows(t, seeds, true);
-    if (others.length > 0) await t`TRUNCATE ${t(others)}`;
+    // CASCADE: the target's own tables can reference planned ones the source lacks
+    // (embedding_chunks -> embeddings), and this empties a target migrate-store created.
+    if (others.length > 0) await t`TRUNCATE ${t(others)} CASCADE`;
   });
   return true;
 }

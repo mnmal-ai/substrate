@@ -79,7 +79,10 @@ const NOT_COPIED = [
   MIGRATE_STORE_MARKER_TABLE
 ];
 /** The extension a copied table depends on. shortcut: recall's only, upgrade when another plugin table needs one. */
-const TABLE_EXTENSION: Record<string, string> = { embeddings: 'vector' };
+const TABLE_EXTENSION: Record<string, string> = {
+  embeddings: 'vector',
+  embedding_chunks: 'vector'
+};
 
 const PG17 = 170000;
 const PG18 = 180000;

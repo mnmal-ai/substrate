@@ -9,10 +9,10 @@ import postgres from 'postgres';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { EmbeddingsStore } from '../src/embeddings-store.js';
 import { InMemoryEmbeddingsStore } from '../src/in-memory-embeddings-store.js';
-import { embeddingsMigration } from '../src/migrations/0001_embeddings.js';
 import { embeddingsNullableVectorMigration } from '../src/migrations/0004_embeddings_nullable_vector.js';
 import { PgEmbeddingsStore } from '../src/pg-embeddings-store.js';
 import { putRows, truncateRows } from './_pg-rows.js';
+import { applyEmbeddingsSchema } from './_recall-schema.js';
 
 const POSTGRES_URL = process.env.POSTGRES_URL;
 const isPgGated = POSTGRES_URL !== undefined;
@@ -33,7 +33,7 @@ async function ensureSchema(url: string): Promise<void> {
   const setupSql = postgres(url);
   try {
     // Create embeddings table + HNSW index + salience columns, with a nullable vector
-    await embeddingsMigration().apply({ sql: setupSql, metric: () => {}, layout: null });
+    await applyEmbeddingsSchema(setupSql);
     await embeddingsNullableVectorMigration().apply({
       sql: setupSql,
       metric: () => {},

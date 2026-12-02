@@ -27,7 +27,8 @@ describe('bootstrap — kernel plugin shape', () => {
       '0002_recall_clusters',
       '0003_lexical',
       '0004_embeddings_nullable_vector',
-      '0005_row_id_collation'
+      '0005_row_id_collation',
+      '0006_embedding_chunks'
     ]);
   });
 
@@ -89,6 +90,19 @@ describe('bootstrap — config validation', () => {
 
   it('rejects non-positive hnswEfConstruction', () => {
     expect(() => bootstrap({ hnswEfConstruction: 0 }, buildHostDeps())).toThrow(
+      BootstrapConfigError
+    );
+  });
+
+  it('accepts chunking off or with sizes, and rejects an overlap that is not below chars', () => {
+    expect(() => bootstrap({ chunking: false }, buildHostDeps())).not.toThrow();
+    expect(() =>
+      bootstrap({ chunking: { chars: 1000, overlap: 100, maxChunks: 8 } }, buildHostDeps())
+    ).not.toThrow();
+    expect(() => bootstrap({ chunking: { chars: 100, overlap: 100 } }, buildHostDeps())).toThrow(
+      BootstrapConfigError
+    );
+    expect(() => bootstrap({ chunking: { size: 100 } }, buildHostDeps())).toThrow(
       BootstrapConfigError
     );
   });

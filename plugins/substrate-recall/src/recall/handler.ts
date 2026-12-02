@@ -514,11 +514,13 @@ async function floorLexicalHits<H extends { rowId: string }>(
   if (unranked.length === 0) return hits;
   const fetched = await store.fetchEmbeddings(
     unranked.map((h) => ({ namespace, type, id: h.rowId })),
-    model
+    model,
+    { chunks: true }
   );
-  const passing = new Set(
-    fetched.filter((f) => cosineSimilarity(vector, f.vector) >= threshold).map((f) => f.id)
-  );
+  // A row's cosine is its best vector's: its own or one of its chunks', as knn scores it.
+  const best = (f: (typeof fetched)[number]) =>
+    Math.max(...[f.vector, ...(f.chunks ?? [])].map((v) => cosineSimilarity(vector, v)));
+  const passing = new Set(fetched.filter((f) => best(f) >= threshold).map((f) => f.id));
   return hits.filter((h) => denseIds.has(h.rowId) || passing.has(h.rowId));
 }
 

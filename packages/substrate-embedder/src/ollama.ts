@@ -50,6 +50,24 @@ export class OllamaEmbedder implements Embedder {
   }
 
   async embed(text: string, opts?: EmbedOptions): Promise<Float32Array> {
+    return (await this.post(text, opts))[0] as Float32Array;
+  }
+
+  /** One `/api/embed` request with the input array. */
+  async embedMany(texts: readonly string[], opts?: EmbedOptions): Promise<Float32Array[]> {
+    if (texts.length === 0) return [];
+    const out = await this.post([...texts], opts);
+    if (out.length !== texts.length) {
+      throw new EmbedError(
+        'invalid_response',
+        `OllamaEmbedder: expected one vector per input, for ${texts.length} inputs, got ${out.length}`
+      );
+    }
+    return out;
+  }
+
+  /** POSTs `input` (one text or an array) and returns every vector in the reply. */
+  private async post(input: string | string[], opts?: EmbedOptions): Promise<Float32Array[]> {
     const timeoutMs = opts?.timeoutMs ?? this.timeoutMs;
     const contextLength = await this.resolveContextLength(timeoutMs);
     const url = `${trimTrailingSlashes(this.baseUrl)}/api/embed`;
@@ -64,7 +82,7 @@ export class OllamaEmbedder implements Embedder {
         // Ollama default-flip cannot turn long inputs into failures.
         body: JSON.stringify({
           model: this.model,
-          input: text,
+          input,
           truncate: true,
           options: { num_ctx: contextLength, num_batch: contextLength }
         }),
@@ -95,15 +113,15 @@ export class OllamaEmbedder implements Embedder {
       );
     }
 
-    const embedding = this.extractEmbedding(body);
-    if (embedding.length !== this.dimension) {
-      throw new EmbedError(
-        'invalid_response',
-        `OllamaEmbedder: expected dimension ${this.dimension}, got ${embedding.length}`
-      );
-    }
-
-    return Float32Array.from(embedding);
+    return this.extractEmbeddings(body).map((embedding) => {
+      if (embedding.length !== this.dimension) {
+        throw new EmbedError(
+          'invalid_response',
+          `OllamaEmbedder: expected dimension ${this.dimension}, got ${embedding.length}`
+        );
+      }
+      return Float32Array.from(embedding);
+    });
   }
 
   /** The model's context length, from the constructor or one `/api/show` call. */
@@ -158,13 +176,12 @@ export class OllamaEmbedder implements Embedder {
     );
   }
 
-  private extractEmbedding(body: unknown): Array<number> {
+  private extractEmbeddings(body: unknown): Array<Array<number>> {
     if (body === null || typeof body !== 'object') {
       throw new EmbedError('invalid_response', 'OllamaEmbedder: response body was not an object');
     }
-    // /api/embed returns a batch: `embeddings: number[][]`. We send a single
-    // input, so the vector is row 0. An empty outer array means no vector was
-    // produced and is surfaced as a typed error.
+    // /api/embed returns a batch: `embeddings: number[][]`, one row per input. An empty outer
+    // array means no vector was produced and is surfaced as a typed error.
     const embeddings = (body as { embeddings?: unknown }).embeddings;
     if (!Array.isArray(embeddings)) {
       throw new EmbedError(
@@ -178,14 +195,15 @@ export class OllamaEmbedder implements Embedder {
         'OllamaEmbedder: response contained empty embeddings (model returned no vector — input may exceed the context window with truncation disabled)'
       );
     }
-    const first = embeddings[0];
-    if (!Array.isArray(first) || first.some((v) => typeof v !== 'number')) {
-      throw new EmbedError(
-        'invalid_response',
-        "OllamaEmbedder: response 'embeddings[0]' was not a numeric array"
-      );
-    }
-    return first as Array<number>;
+    embeddings.forEach((row, i) => {
+      if (!Array.isArray(row) || row.some((v) => typeof v !== 'number')) {
+        throw new EmbedError(
+          'invalid_response',
+          `OllamaEmbedder: response 'embeddings[${i}]' was not a numeric array`
+        );
+      }
+    });
+    return embeddings as Array<Array<number>>;
   }
 }
 

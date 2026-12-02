@@ -9,6 +9,7 @@
  */
 import type { Embedder } from '@mnmal-ai/substrate-embedder';
 import type { EmbedSourceContext, PostWriteHook, Row } from '@mnmal-ai/substrate-types';
+import { type ChunkOptions, chunkText } from './chunk-text.js';
 import type { EmbedStats } from './embed-stats.js';
 import type { EmbeddingsStore } from './embeddings-store.js';
 
@@ -40,6 +41,22 @@ export interface EmbedAndStoreOptions {
   embedder: Embedder;
   store: EmbeddingsStore;
   stats?: EmbedStats;
+  /** Window sizes for a long row's chunk vectors (`chunkText`), or `false` for none. Default on. */
+  chunking?: ChunkOptions | false;
+}
+
+/** The most texts one `embedMany` call carries. */
+const EMBED_BATCH = 16;
+
+/** `texts` embedded in `embedMany` calls of at most EMBED_BATCH where the embedder has it, else one at a time. */
+async function embedAll(embedder: Embedder, texts: readonly string[]): Promise<Float32Array[]> {
+  const out: Float32Array[] = [];
+  for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+    const batch = texts.slice(i, i + EMBED_BATCH);
+    if (embedder.embedMany !== undefined) out.push(...(await embedder.embedMany(batch)));
+    else for (const t of batch) out.push(await embedder.embed(t));
+  }
+  return out;
 }
 
 /**
@@ -100,12 +117,17 @@ export async function embedRowReporting(
       return { status: 'unindexable' };
     }
 
-    const vector = await opts.embedder.embed(source);
+    const windows = opts.chunking === false ? [] : chunkText(source, opts.chunking);
+    const [vector, ...chunks] =
+      windows.length === 0
+        ? [await opts.embedder.embed(source)]
+        : await embedAll(opts.embedder, [source, ...windows]);
     await opts.store.upsert({
       rowNamespace: opts.namespace,
       rowType: opts.type,
       rowId: id,
-      vector,
+      vector: vector as Float32Array,
+      chunks,
       model: opts.embedder.modelId,
       now
     });
@@ -166,6 +188,8 @@ export interface EmbedBinding {
   stats?: EmbedStats;
   /** Optional context passed to `source(row, ctx)`; `undefined` when omitted. */
   embedSourceContext?: EmbedSourceContext;
+  /** As `EmbedAndStoreOptions.chunking`. */
+  chunking?: ChunkOptions | false;
 }
 
 function bindingToOptions(args: EmbedBinding): EmbedAndStoreOptions {
@@ -176,7 +200,8 @@ function bindingToOptions(args: EmbedBinding): EmbedAndStoreOptions {
     serializeRow: (r) => args.source(r as Row, ctx),
     embedder: args.embedder,
     store: args.store,
-    ...(args.stats !== undefined ? { stats: args.stats } : {})
+    ...(args.stats !== undefined ? { stats: args.stats } : {}),
+    ...(args.chunking !== undefined ? { chunking: args.chunking } : {})
   };
 }
 

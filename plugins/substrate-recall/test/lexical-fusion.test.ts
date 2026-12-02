@@ -445,6 +445,41 @@ describe('threshold applies to lexical-only rows', () => {
     expect(ids).not.toContain('far');
   });
 
+  /** A long row's match can sit in a chunk: its best vector meets the floor, not just its own. */
+  it('keeps a lexical-only row whose own vector is far but a chunk meets the floor', async () => {
+    const q = await embedder.embed('Sweden');
+    const asked: unknown[] = [];
+    const store = {
+      ...denseStore(['warship']),
+      fetchEmbeddings: async (
+        refs: ReadonlyArray<{ namespace: string; type: string; id: string }>,
+        _model: string,
+        opts?: { chunks?: boolean }
+      ) => {
+        asked.push(opts);
+        return refs.map((r) => ({
+          ...r,
+          row: { id: r.id },
+          vector: negate(q),
+          salience: 0,
+          chunks: r.id === 'long' ? [negate(q), q] : []
+        }));
+      }
+    } as unknown as EmbeddingsStore;
+    const res = await handleRecallRequest(
+      { query: 'Sweden', namespace: NS, type: TYPE, k: 5, threshold: 0.5 },
+      {
+        embedder,
+        store,
+        lexicalStore: await seeded({ long: 'Sweden deep in a long row', short: 'Sweden in winter' })
+      }
+    );
+    const ids = res.rows.map((r) => r.row.id);
+    expect(asked).toEqual([{ chunks: true }]);
+    expect(ids).toContain('long');
+    expect(ids).not.toContain('short');
+  });
+
   /** No stored vector means no cosine, and a row without one cannot meet a floor. */
   it('drops a lexical-only row with no stored embedding when a floor is set', async () => {
     const res = await handleRecallRequest(

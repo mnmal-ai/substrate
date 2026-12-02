@@ -15,10 +15,10 @@ import type { FieldDef, Row } from '@mnmal-ai/substrate-types';
 import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { embeddingSimilarOperator } from '../src/filter-operator.js';
-import { embeddingsMigration } from '../src/migrations/0001_embeddings.js';
 import { lexicalMigration } from '../src/migrations/0003_lexical.js';
 import { PgEmbeddingsStore } from '../src/pg-embeddings-store.js';
 import { PgLexicalStore } from '../src/pg-lexical-store.js';
+import { applyEmbeddingsSchema } from './_recall-schema.js';
 
 const POSTGRES_URL = process.env.POSTGRES_URL;
 // The suites in this package share one embeddings, created at the default 768.
@@ -40,7 +40,7 @@ describe.skipIf(!POSTGRES_URL)('recall through a stale table descriptor (pg)', (
   beforeAll(async () => {
     sqlA = postgres(POSTGRES_URL as string, { onnotice: () => {} });
     await sqlA`CREATE EXTENSION IF NOT EXISTS vector`;
-    await embeddingsMigration().apply({ sql: sqlA, metric: () => {}, layout: null });
+    await applyEmbeddingsSchema(sqlA);
     const lex = lexicalMigration();
     await lex.apply({ sql: sqlA } as unknown as Parameters<typeof lex.apply>[0]);
     sqlB = postgres(POSTGRES_URL as string, { onnotice: () => {} });

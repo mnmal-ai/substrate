@@ -74,3 +74,38 @@ describe('createRecallPlugin: contributePostWrites', () => {
     expect(contribs).toEqual({});
   });
 });
+
+describe('createRecallPlugin: chunking', () => {
+  const long = `Head\n\n${Array.from({ length: 900 }, (_, i) => `w${i}`).join(' ')}`;
+  const ns = makeNs('claude', {
+    Memory: {
+      fields: { body: { kind: 'scalar', type: 'string' } },
+      embed: { source: (row) => (row.body as string) ?? '' }
+    }
+  });
+  async function chunksAfterWrite(chunking?: false): Promise<number | undefined> {
+    const store = new InMemoryEmbeddingsStore();
+    const embedder = new FakeEmbedder({ dimension: 8 });
+    const plugin = createRecallPlugin({
+      embedder,
+      store,
+      ...(chunking === false ? { chunking } : {})
+    });
+    const hook = plugin.contributePostWrites?.(ns).Memory;
+    await hook?.({ id: 'm1', body: long }, {} as never);
+    const [hit] = await store.fetchEmbeddings(
+      [{ namespace: 'claude', type: 'Memory', id: 'm1' }],
+      embedder.modelId,
+      { chunks: true }
+    );
+    return hit?.chunks?.length;
+  }
+
+  it('stores chunk vectors for a long row by default', async () => {
+    expect(await chunksAfterWrite()).toBeGreaterThan(1);
+  });
+
+  it('stores none when chunking is off', async () => {
+    expect(await chunksAfterWrite(false)).toBe(0);
+  });
+});

@@ -12,13 +12,13 @@ import type { EmbeddingsStore } from '../src/embeddings-store.js';
 import { InMemoryEmbeddingsStore } from '../src/in-memory-embeddings-store.js';
 import { InMemoryLexicalStore } from '../src/in-memory-lexical-store.js';
 import type { LexicalStore } from '../src/lexical-store.js';
-import { embeddingsMigration } from '../src/migrations/0001_embeddings.js';
 import { lexicalMigration } from '../src/migrations/0003_lexical.js';
 import { PgEmbeddingsStore } from '../src/pg-embeddings-store.js';
 import { PgLexicalStore } from '../src/pg-lexical-store.js';
 import type { RecallDeps, RecallInput } from '../src/recall/types.js';
 import { handleRecallRequest } from '../src/recall-route.js';
 import { deleteRows, putRows } from './_pg-rows.js';
+import { applyEmbeddingsSchema } from './_recall-schema.js';
 
 const POSTGRES_URL = process.env.POSTGRES_URL;
 const NS = 'recallwhere';
@@ -198,7 +198,7 @@ describe.skipIf(POSTGRES_URL === undefined)('pg', () => {
   suite('pg stores', async () => {
     sql = postgres(POSTGRES_URL as string, { onnotice: () => {} });
     await sql`CREATE EXTENSION IF NOT EXISTS vector`;
-    await embeddingsMigration().apply({ sql, metric: () => {}, layout: null });
+    await applyEmbeddingsSchema(sql);
     const lex = lexicalMigration();
     await lex.apply({ sql } as unknown as Parameters<typeof lex.apply>[0]);
     await clean();
