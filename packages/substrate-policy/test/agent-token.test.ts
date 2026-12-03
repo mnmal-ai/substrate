@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ADMIN_CAPABILITIES,
   adminClaimCapabilities,
+  explainKeyLoadFailure,
   makeAuthorizationProvider,
   makeTokenProvider
 } from '../src/agent-token.js';
@@ -180,5 +181,27 @@ describe('makeTokenProvider algorithm from the key', () => {
     const { path } = writeAs('rsa');
     const provider = makeTokenProvider({ keyPath: path, kid: 'k@h' }, { lazyKey: true });
     expect(() => provider()).toThrow(/rsa/);
+  });
+});
+
+describe('explainKeyLoadFailure', () => {
+  const unsupported = new Error('error:1E08010C:DECODER routines::unsupported');
+
+  it('names OpenSSL and the 3.5 floor for an ML-DSA-65 key the runtime cannot decode', () => {
+    const pem = generateKeyPairSync('ml-dsa-65')
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+    const out = explainKeyLoadFailure(unsupported, pem, '/keys/agent.key') as Error;
+    expect(out.message).toContain('/keys/agent.key');
+    expect(out.message).toContain(process.versions.openssl);
+    expect(out.message).toContain('OpenSSL 3.5+');
+    expect(out.cause).toBe(unsupported);
+  });
+
+  it('leaves a failure on any other key untouched', () => {
+    const pem = generateKeyPairSync('ed25519')
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+    expect(explainKeyLoadFailure(unsupported, pem, '/keys/agent.key')).toBe(unsupported);
   });
 });
