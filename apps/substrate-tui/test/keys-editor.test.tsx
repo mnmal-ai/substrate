@@ -92,6 +92,11 @@ function unlockedApp(
             rows = rows.filter((r) => r.kid !== k);
             return {};
           },
+          rekey: async (k: string, pem: string) => {
+            calls.push(['rekey', k, pem]);
+            if (over.fail) throw over.fail;
+            return { kid: k, algorithm: 'ML-DSA-65', fingerprint: 'sha256:abcdefgh' };
+          },
           register: async (c: unknown) => {
             calls.push(['register', c]);
             if (over.fail) throw over.fail;
@@ -601,6 +606,67 @@ describe('review and apply', () => {
     await tick(60);
     expect(app.calls).toEqual([['revoke', 'a-agent@Box']]);
     expect(app.frame()).toContain('✓ revoked a-agent@Box (admin: b-admin@Box)');
+    app.unmount();
+  });
+
+  it('re-key: a PEM path, review shows EdDSA → ML-DSA-65 and the new fingerprint, confirm calls admin.rekey(kid, pem)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'keys-'));
+    const pem = generateKeyPairSync('ml-dsa-65')
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+    writeFileSync(join(dir, 'new.pub'), pem);
+    const app = unlockedApp();
+    await openKeys(app);
+    await type(app, 'c');
+    expect(app.frame()).toContain('new public key path');
+    await type(app, ...join(dir, 'new.pub'), ENTER);
+    await tick(60);
+    expect(app.frame()).toMatch(/EdDSA → ML-DSA-65 · sha256:[A-Za-z0-9_-]{8}/);
+    expect(app.calls).toEqual([]);
+    await type(app, ...'a-agent@Box', ENTER);
+    await tick(60);
+    expect(app.calls).toEqual([['rekey', 'a-agent@Box', pem]]);
+    expect(app.frame()).toContain('✓ re-keyed a-agent@Box');
+    app.unmount();
+  });
+
+  it('re-key: cancel at review calls nothing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'keys-'));
+    const pem = generateKeyPairSync('ml-dsa-65')
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+    writeFileSync(join(dir, 'new.pub'), pem);
+    const app = unlockedApp();
+    await openKeys(app);
+    await type(app, 'c', ...join(dir, 'new.pub'), ENTER);
+    await tick(60);
+    expect(app.frame()).toContain('a-agent@Box · review');
+    await type(app, ESC);
+    await tick(40);
+    expect(app.calls).toEqual([]);
+    expect(app.frame()).not.toContain('review');
+    app.unmount();
+  });
+
+  it('re-key: a server refusal shows its code and message', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'keys-'));
+    const pem = generateKeyPairSync('ml-dsa-65')
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+    writeFileSync(join(dir, 'new.pub'), pem);
+    const app = unlockedApp({
+      fail: new NetworkError('409 from /substrate/v1/_system/keys', null, {
+        status: 409,
+        code: 'key_not_live',
+        serverMessage: 'revoked'
+      })
+    });
+    await openKeys(app);
+    await type(app, 'c', ...join(dir, 'new.pub'), ENTER);
+    await tick(60);
+    await type(app, ...'a-agent@Box', ENTER);
+    await tick(60);
+    expect(app.frame()).toContain('key_not_live: revoked');
     app.unmount();
   });
 

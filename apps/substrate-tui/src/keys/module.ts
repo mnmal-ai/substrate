@@ -145,8 +145,11 @@ export function keysModule(deps: TuiDeps): TuiModule<Panels> {
                 truncateCells(clean(`    ${g}`), w)
               ),
               '  backspace back · esc close'
-            ];
-            return linesView([headLine, ...detail.map((text): Line => ({ text }))], theme);
+            ].map((text): Line => ({ text }));
+            if (!isRevoked(pick) && pick.algorithm !== 'ML-DSA-65') {
+              detail.splice(1, 0, { text: '  not post-quantum', tone: 'dim' });
+            }
+            return linesView([headLine, ...detail], theme);
           }
           const all = listLines(state.rows, w);
           // Head, legend and hints take three rows.
@@ -174,6 +177,7 @@ export function keysModule(deps: TuiDeps): TuiModule<Panels> {
                   ['↑↓/jk', 'move'],
                   ['enter', 'edit'],
                   ['e', 'rename'],
+                  ['c', 're-key'],
                   ['x', 'revoke'],
                   ['i', 'invite'],
                   ['n', 'register'],
@@ -205,6 +209,7 @@ export function keysModule(deps: TuiDeps): TuiModule<Panels> {
           { key: 'backspace', act: 'out' },
           { key: 'n', act: 'register' },
           { key: 'i', act: 'invite' },
+          { key: 'c', act: 'rekey' },
           { key: 'x', act: 'revoke' },
           { key: 'e', act: 'rename' },
           { key: 'r', act: 'toggleRevoked' }
@@ -264,6 +269,22 @@ export function keysModule(deps: TuiDeps): TuiModule<Panels> {
               table: live(s.rows)
             });
             ctx.setDraft(row.name);
+            return undefined;
+          },
+          rekey: (s, ctx) => {
+            if (!(deps.admin.unlocked() && s.source === 'admin' && s.rows !== null && !s.detail)) {
+              return undefined;
+            }
+            const row = s.rows[s.cursor];
+            if (row === undefined || isRevoked(row)) return undefined;
+            switchTo(ctx, deps, 'prompt', {
+              purpose: 'rekey-pubkey',
+              label: 'new public key path',
+              kid: row.kid,
+              error: null,
+              back: null,
+              table: live(s.rows)
+            });
             return undefined;
           },
           revoke: (s, ctx) => {

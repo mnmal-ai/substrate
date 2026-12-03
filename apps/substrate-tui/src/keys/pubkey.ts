@@ -23,14 +23,15 @@ export function readPublicKey(pem: string): PublicKeyRead {
     const key = createPublicKey(pem);
     const type = key.asymmetricKeyType;
     const curve = key.asymmetricKeyDetails?.namedCurve;
-    if (type === 'ed25519') algorithm = 'EdDSA';
+    if (type === 'ml-dsa-65') algorithm = 'ML-DSA-65';
+    else if (type === 'ed25519') algorithm = 'EdDSA';
     else if (type === 'rsa') algorithm = 'RS256';
     else if (type === 'ec' && curve === 'prime256v1') algorithm = 'ES256';
     else {
       const detail = curve !== undefined ? ` (${curve})` : '';
       return {
         ok: false,
-        reason: `a ${type ?? 'unknown'}${detail} key — the server takes Ed25519, RSA or P-256`
+        reason: `a ${type ?? 'unknown'}${detail} key — the server takes ML-DSA-65, Ed25519, RSA or P-256`
       };
     }
   } catch {
