@@ -20,18 +20,18 @@
  * anything production-looking before this file loads.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pathJoin } from 'node:path';
 import {
   type ComposeResult,
   compose,
   KEY_TYPE,
-  SYSTEM_NAMESPACE,
-  signEdDSA
+  SYSTEM_NAMESPACE
 } from '@mnmal-ai/substrate-compose';
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
 import { PgDataset, runMigrations } from '@mnmal-ai/substrate-dataset-pg';
+import { makeTokenProvider } from '@mnmal-ai/substrate-policy';
 import { MemorySubstrateServer } from '@mnmal-ai/substrate-server-memory';
 import type { SubstrateResponse } from '@mnmal-ai/substrate-types';
 import postgres, { type Sql } from 'postgres';
@@ -180,20 +180,11 @@ describe.skipIf(!POSTGRES_URL)('federation enrollment end to end', () => {
     // namespace + mutate/admin capabilities it was never granted), and the
     // row narrows it. This is the property the runbook asserts and that
     // `substrate federate check` depends on to name a scope fault.
-    const privateKeyPem = readFileSync(keyOut, 'utf8');
-    const overclaiming = signEdDSA(
-      {
-        sub: joined.kid,
-        // EdDSA tokens require an explicit `exp` — verifyBearerToken
-        // hard-rejects one without it.
-        exp: Math.floor(Date.now() / 1000) + 60,
-        ns: ['*'],
-        capabilities: ['read', 'mutate', 'admin']
-      },
-      privateKeyPem,
-      // Third arg is `{ kid }`, not a bare string.
-      { kid: joined.kid }
-    );
+    // `runJoin` mints ML-DSA-65 by default, so sign with whatever alg the key file holds.
+    const overclaiming = makeTokenProvider(
+      { keyPath: keyOut, kid: joined.kid },
+      { namespaces: ['*'], capabilities: ['read', 'mutate', 'admin'] }
+    )();
     const who = await inject(`${ORIGIN}/substrate/v1/whoami`, {
       headers: { authorization: `Bearer ${overclaiming}` }
     });
