@@ -232,7 +232,13 @@ export function listLines(rows: readonly AdminKeyRow[], width: number): ListLine
     }
     const name = names.get(i) as Part[];
     push({
-      parts: [{ text: GUTTER }, ...name, ...pad(nameW - len(name) + 2), ...grantParts(i)],
+      parts: [
+        { text: GUTTER },
+        ...name,
+        ...pad(nameW - len(name) + 2),
+        ...grantParts(i),
+        ...(r.algorithm === 'ML-DSA-65' ? [] : [{ text: '  not PQ', tone: 'dim' } as Part])
+      ],
       row: i,
       kind: 'key'
     });
