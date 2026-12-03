@@ -24,7 +24,13 @@ import type { AdminCliEnv } from '../env.js';
 import { AdminCliError } from '../errors.js';
 import { grantLines } from '../grant-display.js';
 import { resolveAdminAuth } from '../identity.js';
-import { ACTOR_HINT, base64Url, CLI_ACTOR_KID, readPublicKey } from '../keys.js';
+import {
+  ACTOR_HINT,
+  assertAlgorithmAccepted,
+  base64Url,
+  CLI_ACTOR_KID,
+  readPublicKey
+} from '../keys.js';
 import { argvError } from '../usage.js';
 
 export interface RegisterArgs {
@@ -256,6 +262,7 @@ export async function runRegister(
   // Validate + read the pubkey BEFORE opening the dataset so a bad file bails
   // without a pg round-trip.
   const { pem: publicKeyPem, algorithm } = readPublicKey(args.pubkeyPath);
+  assertAlgorithmAccepted(env, algorithm);
   const shaFull = createHash('sha256').update(publicKeyPem).digest();
   const fingerprint = `sha256:${base64Url(shaFull).slice(0, 8)}`;
   const namespaces = encodeList(args.namespaces);

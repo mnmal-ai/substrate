@@ -7,10 +7,10 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { MintableAlgorithm } from '@mnmal-ai/substrate-policy';
+import { DEFAULT_MINT_ALGORITHM, type MintableAlgorithm } from '@mnmal-ai/substrate-policy';
 import { type AdminCliEnv, bootstrapKidPath, resolveDefaultKeyPath } from '../env.js';
 import { AdminCliError } from '../errors.js';
-import { generateAdminKeypair } from '../keys.js';
+import { assertAlgorithmAccepted, generateAdminKeypair } from '../keys.js';
 
 /** `~` and `~/…` against HOME; a shell would have done this, a prompt does not. */
 function expandHome(env: AdminCliEnv, path: string): string {
@@ -32,6 +32,7 @@ export function writeKeypair(
   const privateKeyPath = expandHome(env, path);
   const publicKeyPath = `${privateKeyPath}.pub`;
   const kidPath = kid === undefined ? undefined : `${privateKeyPath.replace(/\.key$/, '')}.kid`;
+  assertAlgorithmAccepted(env, alg ?? DEFAULT_MINT_ALGORITHM);
   const targets = [privateKeyPath, publicKeyPath, ...(kidPath === undefined ? [] : [kidPath])];
   for (const p of targets) {
     if (existsSync(p)) throw new AdminCliError(`'${p}' already exists — choose another path`, 1);

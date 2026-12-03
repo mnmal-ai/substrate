@@ -24,6 +24,7 @@ import { type AdminCliEnv, bootstrapKidPath, resolveDefaultKeyPath } from '../en
 import { AdminCliError } from '../errors.js';
 import {
   algorithmFlag,
+  assertAlgorithmAccepted,
   BootstrapError,
   base64Url,
   DEFAULT_ADMIN_CAPABILITY,
@@ -81,6 +82,7 @@ export async function runBootstrap(
       ? env.SUBSTRATE_ADMIN_CAPABILITY
       : DEFAULT_ADMIN_CAPABILITY;
   const seededCapabilities = seedCapabilities(adminCapability);
+  assertAlgorithmAccepted(env, alg);
   const privateKeyPath = resolveDefaultKeyPath(env);
 
   // Resolve file refusal BEFORE opening the pg connection so we don't spin up

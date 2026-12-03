@@ -10,7 +10,12 @@
 
 import { createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { isActiveAdminKeyRow, KEY_TYPE } from '@mnmal-ai/substrate-compose';
+import {
+  isActiveAdminKeyRow,
+  KEY_TYPE,
+  MIN_RSA_MODULUS_BITS,
+  parseAuthAlgorithms
+} from '@mnmal-ai/substrate-compose';
 import {
   algorithmOfKey,
   DEFAULT_MINT_ALGORITHM,
@@ -127,6 +132,25 @@ export function generateAdminKeypair(
     encrypted: wantsEncrypt,
     algorithm: alg
   };
+}
+
+/**
+ * Refuse, before any write, a key whose algorithm `SUBSTRATE_AUTH_ALGORITHMS` excludes.
+ * Unset is no check; an invalid value fails as the server's own parser does.
+ */
+export function assertAlgorithmAccepted(env: AdminCliEnv, alg: KeyRowAlgorithm): void {
+  let accepted: ReadonlySet<string> | undefined;
+  try {
+    accepted = parseAuthAlgorithms(env.SUBSTRATE_AUTH_ALGORITHMS);
+  } catch (err) {
+    throw new AdminCliError(err instanceof Error ? err.message : String(err), 1);
+  }
+  if (accepted !== undefined && !accepted.has(alg)) {
+    throw new AdminCliError(
+      `${alg} is not accepted by SUBSTRATE_AUTH_ALGORITHMS (${[...accepted].join(', ')}): the server would refuse this key`,
+      1
+    );
+  }
 }
 
 /** Parse `--algorithm <v>`: an unknown value names the two accepted ones. */
@@ -267,6 +291,13 @@ export function readPublicKey(path: string): { pem: string; algorithm: KeyRowAlg
     throw new AdminCliError(`--pubkey '${path}' is not a valid public key: ${msg}`, 2);
   }
   const algorithm = algorithmOfKey(key);
+  const bits = key.asymmetricKeyDetails?.modulusLength ?? 0;
+  if (algorithm === 'RS256' && bits < MIN_RSA_MODULUS_BITS) {
+    throw new AdminCliError(
+      `--pubkey '${path}' is a ${bits}-bit RSA key; at least ${MIN_RSA_MODULUS_BITS} bits are required`,
+      2
+    );
+  }
   if (algorithm === null) {
     throw new AdminCliError(
       `--pubkey '${path}' is ${key.asymmetricKeyType ?? 'unknown'}, expected one of ${KEY_ROW_ALGORITHMS.join(', ')}`,

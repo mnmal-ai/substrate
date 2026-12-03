@@ -32,6 +32,7 @@ export {
   AuthConfigError,
   type AuthKey,
   extractBearer,
+  parseAuthAlgorithms,
   parseAuthConfig,
   signEdDSA,
   signHs256,

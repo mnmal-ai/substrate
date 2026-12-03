@@ -1,3 +1,4 @@
+import { createPrivateKey } from 'node:crypto';
 /**
  * `substrate-admin onboard`. The loop is driven through injected IO, diagnose and
  * action runners, so every branch is exercised without a server or a TTY.
@@ -524,6 +525,31 @@ describe('review follow-ups', () => {
     const d = drive([blocked], []);
     expect(await d.run).toBe(0);
     expect(d.out()).toContain('not checked: key-directory, first-agent');
+  });
+
+  describe('onboard --algorithm', () => {
+    it('onboard --algorithm ed25519 writes an Ed25519 key', () => {
+      const d = mkdtempSync(join(tmpdir(), 'onboard-alg-'));
+      const f = (async () => ({
+        ok: true,
+        status: 200,
+        text: async () => '{}'
+      })) as unknown as typeof fetch;
+      const r = realOnboardActions({}, 'https://h.test', f, 'EdDSA').generateKeypair(
+        join(d, 'k.key'),
+        'k@h'
+      );
+      expect(createPrivateKey(readFileSync(r.privateKeyPath, 'utf8')).asymmetricKeyType).toBe(
+        'ed25519'
+      );
+    });
+
+    it('the argv spec accepts --algorithm, and an unknown value is refused', async () => {
+      const io = { out: () => {}, ask: async () => '' };
+      await expect(onboardCommand(['--algorithm', 'rsa'], {}, io, false)).rejects.toThrow(
+        /ml-dsa-65.*ed25519/
+      );
+    });
   });
 
   describe('realOnboardActions', () => {

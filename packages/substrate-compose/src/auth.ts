@@ -195,7 +195,7 @@ export function parseAuthConfig(env: NodeJS.ProcessEnv): AuthConfig | null {
       `SUBSTRATE_AUTH_KEY_REGISTRY: '${registry}' must contain a non-empty JSON array of key descriptors`
     );
   }
-  const accepted = parseAlgorithms(env.SUBSTRATE_AUTH_ALGORITHMS);
+  const accepted = parseAuthAlgorithms(env.SUBSTRATE_AUTH_ALGORITHMS);
   const keys: Array<AuthKey> = [];
   const skipped: Array<{ index: number; kid?: string; alg: JwtAlgorithm }> = [];
   for (const [i, entry] of parsed.entries()) {
@@ -222,7 +222,9 @@ export function parseAuthConfig(env: NodeJS.ProcessEnv): AuthConfig | null {
  * Unset is `undefined` (every algorithm); an empty or unknown value throws,
  * because a typo must not silently widen or empty the policy.
  */
-function parseAlgorithms(raw: string | undefined): ReadonlySet<JwtAlgorithm> | undefined {
+export function parseAuthAlgorithms(
+  raw: string | undefined
+): ReadonlySet<JwtAlgorithm> | undefined {
   if (raw === undefined) return undefined;
   const names = raw
     .split(',')
@@ -247,7 +249,7 @@ function parseAlgorithms(raw: string | undefined): ReadonlySet<JwtAlgorithm> | u
 }
 
 function applyAlgorithms(cfg: AuthConfig, raw: string | undefined): void {
-  const accepted = parseAlgorithms(raw);
+  const accepted = parseAuthAlgorithms(raw);
   if (accepted !== undefined) cfg.acceptedAlgorithms = accepted;
 }
 

@@ -18,6 +18,7 @@ import { AdminCliError } from '../errors.js';
 import {
   ACTOR_HINT,
   algorithmFlag,
+  assertAlgorithmAccepted,
   base64Url,
   CLI_ACTOR_KID,
   forUpdate,
@@ -120,6 +121,7 @@ export async function runRotate(
   if (outPath === undefined || outPath.length === 0) {
     throw new AdminCliError('rotate requires --out <path>');
   }
+  assertAlgorithmAccepted(env, alg);
   // Refuse clobber BEFORE opening the dataset — same posture as bootstrap.
   if (existsSync(outPath)) {
     throw new AdminCliError(`--out path already exists: ${outPath} (move it aside and retry)`, 2);

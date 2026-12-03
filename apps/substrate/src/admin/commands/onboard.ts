@@ -18,10 +18,12 @@ import {
   substrateFetch
 } from '@mnmal-ai/substrate-client';
 import { grantEntryError } from '@mnmal-ai/substrate-compose';
+import type { MintableAlgorithm } from '@mnmal-ai/substrate-policy';
 import { validateArgv } from '../argv.js';
 import type { AdminCliEnv } from '../env.js';
+import { AdminCliError } from '../errors.js';
 import { resolveAdminTarget } from '../identity.js';
-import { DEFAULT_ADMIN_CAPABILITY } from '../keys.js';
+import { algorithmFlag, DEFAULT_ADMIN_CAPABILITY } from '../keys.js';
 import { REVOKE_EXIT_CODES, runKeyPatchViaRoute } from '../route.js';
 import { argvError } from '../usage.js';
 import { formatBootstrapOutput, runBootstrap, seedCapabilities } from './bootstrap.js';
@@ -301,14 +303,15 @@ function registerArgs(kid: string, pubkeyPath: string, over: Partial<RegisterArg
 export function realOnboardActions(
   env: AdminCliEnv,
   baseUrl: string,
-  fetchImpl: FetchLike = substrateFetch
+  fetchImpl: FetchLike = substrateFetch,
+  alg?: MintableAlgorithm
 ): OnboardActions {
   const cap =
     env.SUBSTRATE_ADMIN_CAPABILITY !== undefined && env.SUBSTRATE_ADMIN_CAPABILITY.length > 0
       ? env.SUBSTRATE_ADMIN_CAPABILITY
       : DEFAULT_ADMIN_CAPABILITY;
   return {
-    bootstrap: async () => formatBootstrapOutput(await runBootstrap(env)),
+    bootstrap: async () => formatBootstrapOutput(await runBootstrap(env, false, undefined, alg)),
     registerAdmin: async (kid, pub) =>
       formatRegisterOutput(
         await runRegisterViaRoute(
@@ -340,7 +343,7 @@ export function realOnboardActions(
       await runKeyPatchViaRoute({ kid, revoke: true }, baseUrl, env, REVOKE_EXIT_CODES, fetchImpl);
       return `revoked ${kid}`;
     },
-    generateKeypair: (path, kid) => writeKeypair(env, path, kid)
+    generateKeypair: (path, kid) => writeKeypair(env, path, kid, alg)
   };
 }
 
@@ -356,6 +359,7 @@ export async function onboardCommand(
   let url: string | undefined;
   let direct = false;
   let check = false;
+  let algorithm: MintableAlgorithm | undefined;
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
     if (tok === '--url') {
@@ -363,6 +367,14 @@ export async function onboardCommand(
         throw argvError('onboard', 'onboard: --url specified more than once', 1);
       }
       url = argv[i + 1] ?? '';
+      i += 1;
+    } else if (tok === '--algorithm') {
+      try {
+        algorithm = algorithmFlag('onboard', argv[i + 1]);
+      } catch (err) {
+        if (err instanceof AdminCliError) throw argvError('onboard', err.message, err.exitCode);
+        throw err;
+      }
       i += 1;
     } else if (tok === '--direct') {
       direct = true;
@@ -391,6 +403,6 @@ export async function onboardCommand(
       : {}),
     interactive: interactive && !check,
     io,
-    actions: realOnboardActions(env, target.baseUrl, fetchImpl)
+    actions: realOnboardActions(env, target.baseUrl, fetchImpl, algorithm)
   });
 }

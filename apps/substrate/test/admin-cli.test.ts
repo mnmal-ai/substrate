@@ -1539,6 +1539,67 @@ describe('substrate-admin register', () => {
     expect(rows[0]?.capabilities).toBe('read,admin');
   });
 
+  it('register refuses a 1024-bit RSA public key', async () => {
+    const weak = join(dir, 'weak.pub');
+    const { publicKey } = generateKeyPairSync('rsa', {
+      modulusLength: 1024,
+      publicKeyEncoding: { format: 'pem', type: 'spki' },
+      privateKeyEncoding: { format: 'pem', type: 'pkcs8' }
+    });
+    writeFileSync(weak, publicKey.toString());
+    const code = await main(
+      ['register', 'w@h', '--pubkey', weak, '--ns', 'notes', '--direct'],
+      env,
+      (s) => out.push(s),
+      (s) => err.push(s),
+      opener
+    );
+    expect(code).not.toBe(0);
+    expect(err.join('')).toMatch(/1024.*2048/);
+    expect((await dataset.read(KEY_TYPE, {})).rows).toHaveLength(0);
+  });
+
+  it('register refuses an EdDSA key when SUBSTRATE_AUTH_ALGORITHMS=ML-DSA-65', async () => {
+    const policyEnv: AdminCliEnv = { ...env, SUBSTRATE_AUTH_ALGORITHMS: 'ML-DSA-65' };
+    const code = await main(
+      ['register', 'e@h', '--pubkey', pubPath, '--ns', 'notes', '--direct'],
+      policyEnv,
+      (s) => out.push(s),
+      (s) => err.push(s),
+      opener
+    );
+    expect(code).not.toBe(0);
+    expect(err.join('')).toMatch(/EdDSA.*ML-DSA-65/);
+    expect((await dataset.read(KEY_TYPE, {})).rows).toHaveLength(0);
+    const bad = await main(
+      ['register', 'e@h', '--pubkey', pubPath, '--ns', 'notes', '--direct'],
+      { ...env, SUBSTRATE_AUTH_ALGORITHMS: 'nope' },
+      (s) => out.push(s),
+      (s) => err.push(s),
+      opener
+    );
+    expect(bad).not.toBe(0);
+    expect(err.join('')).toMatch(/unknown algorithm 'nope'/);
+  });
+
+  it('bootstrap --algorithm ed25519 is refused under SUBSTRATE_AUTH_ALGORITHMS=ML-DSA-65', async () => {
+    const unreachable = (() => {
+      throw new Error('openSql was called');
+    }) as unknown as (url: string) => never;
+    await expect(
+      runBootstrap(
+        {
+          HOME: dir,
+          SUBSTRATE_DATABASE_URL: 'postgres://unused/unused',
+          SUBSTRATE_AUTH_ALGORITHMS: 'ML-DSA-65'
+        } as AdminCliEnv,
+        false,
+        unreachable,
+        'EdDSA'
+      )
+    ).rejects.toThrow(/EdDSA.*ML-DSA-65/);
+  });
+
   it('malformed --pubkey → refuse before any write', async () => {
     const bad = join(dir, 'bad.pub');
     writeFileSync(bad, 'not a key');
