@@ -1,27 +1,24 @@
 /**
- * `POST /substrate/v1/_system/keys` re-registering a REVOKED kid, on memory
- * and on pg (where `substrate_key_live_kid_uniq` is enforced).
+ * `POST /substrate/v1/_system/keys` re-registering a REVOKED kid, and
+ * `PATCH` re-keying a LIVE one, on memory and on pg (where
+ * `substrate_key_live_kid_uniq` is enforced per statement).
  *
- * The revoked row stays as the audit record; the re-registration is a fresh
- * row, so the old key stops verifying and the new one starts.
+ * The revoked row stays as the audit record; the new key is a fresh row, so
+ * the old key stops verifying and the new one starts.
  *
  * The pg half is skipped unless `POSTGRES_URL` is set.
  */
 
-import { generateKeyPairSync, type KeyObject } from 'node:crypto';
-import {
-  compose,
-  KEY_TYPE,
-  SYSTEM_NAMESPACE,
-  signEdDSA,
-  signHs256
-} from '@mnmal-ai/substrate-compose';
+import { generateKeyPairSync, type KeyObject, sign } from 'node:crypto';
+import { compose, KEY_TYPE, SYSTEM_NAMESPACE, signHs256 } from '@mnmal-ai/substrate-compose';
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
 import { PgDataset, runMigrations } from '@mnmal-ai/substrate-dataset-pg';
 import { MemorySubstrateServer } from '@mnmal-ai/substrate-server-memory';
 import type { Dataset } from '@mnmal-ai/substrate-types';
 import postgres, { type Sql } from 'postgres';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { bootStore } from '../src/serve/boot-store.js';
+import { parseEnv } from '../src/serve/config.js';
 import { purgeWhere } from './_layout.js';
 
 const POSTGRES_URL = process.env.POSTGRES_URL;
@@ -41,7 +38,7 @@ afterEach(async () => {
   while (stops.length > 0) await stops.pop()?.();
 });
 
-async function scenario(sys: Dataset): Promise<void> {
+async function harness(sys: Dataset) {
   const server = new MemorySubstrateServer();
   const composed = await compose({
     server,
@@ -76,20 +73,25 @@ async function scenario(sys: Dataset): Promise<void> {
       capabilities: ['read'],
       directory: { create: false }
     });
-  const whoami = (privateKey: KeyObject) =>
-    server.inject({
+  // Signs with whichever algorithm the private key is for: EdDSA or ML-DSA-65.
+  const whoami = (privateKey: KeyObject) => {
+    const alg = privateKey.asymmetricKeyType === 'ml-dsa-65' ? 'ML-DSA-65' : 'EdDSA';
+    const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
+    const claims = { sub: KID, exp: now + 60, ns: ['*'], capabilities: ['read'] };
+    const input = `${b64({ alg, typ: 'JWT', kid: KID })}.${b64(claims)}`;
+    const token = `${input}.${sign(null, Buffer.from(input), privateKey).toString('base64url')}`;
+    return server.inject({
       method: 'GET',
       path: '/substrate/v1/whoami',
-      headers: {
-        authorization: `Bearer ${signEdDSA(
-          { sub: KID, exp: now + 60, ns: ['*'], capabilities: ['read'] },
-          privateKey,
-          { kid: KID }
-        )}`
-      },
+      headers: { authorization: `Bearer ${token}` },
       body: null
     });
+  };
+  return { call, register, whoami };
+}
 
+async function scenario(sys: Dataset): Promise<void> {
+  const { call, register, whoami } = await harness(sys);
   const oldKey = keyPair();
   expect((await register(oldKey.pem)).status).toBe(201);
   expect((await whoami(oldKey.privateKey)).status).toBe(200);
@@ -107,9 +109,34 @@ async function scenario(sys: Dataset): Promise<void> {
   expect(rows).toHaveLength(2);
 }
 
+/** A LIVE kid re-keyed in place: the old row is revoked before the new one is inserted. */
+async function rekeyScenario(sys: Dataset): Promise<void> {
+  const { call, register, whoami } = await harness(sys);
+  const oldKey = keyPair();
+  expect((await register(oldKey.pem)).status).toBe(201);
+  expect((await whoami(oldKey.privateKey)).status).toBe(200);
+
+  const ml = generateKeyPairSync('ml-dsa-65');
+  const res = await call('PATCH', {
+    kid: KID,
+    publicKey: ml.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+  });
+  expect(res.status, String(res.body)).toBe(200);
+  expect((await whoami(oldKey.privateKey)).status).toBe(401);
+  expect((await whoami(ml.privateKey)).status).toBe(200);
+
+  const { rows } = await sys.read(KEY_TYPE, { where: { kid: { eq: KID } } });
+  expect(rows.filter((r) => r.revokedAt == null).map((r) => r.algorithm)).toEqual(['ML-DSA-65']);
+  expect(rows).toHaveLength(2);
+}
+
 describe('re-registering a revoked kid through the route', () => {
   it('memory', async () => {
     await scenario(new MemoryDataset({ namespace: SYSTEM_NAMESPACE }));
+  });
+
+  it('re-key, memory', async () => {
+    await rekeyScenario(new MemoryDataset({ namespace: SYSTEM_NAMESPACE }));
   });
 
   describe.skipIf(!POSTGRES_URL)('pg', () => {
@@ -120,8 +147,22 @@ describe('re-registering a revoked kid through the route', () => {
     beforeAll(async () => {
       sql = postgres(POSTGRES_URL as string);
       await runMigrations(sql);
-      await clear();
+      // A boot builds `substrate_key_live_kid_uniq`, the index these cases exist to meet.
+      const booted = await bootStore({
+        config: parseEnv({
+          SUBSTRATE_DATABASE_URL: POSTGRES_URL as string,
+          SUBSTRATE_SYSTEM_ACTOR: 'keys-reregister-test'
+        }),
+        pluginDir: null,
+        background: false
+      });
+      await booted.close();
+      const [index] = await sql`
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = current_schema() AND indexname = 'substrate_key_live_kid_uniq'`;
+      expect(index).toBeDefined();
     });
+    beforeEach(clear);
     afterAll(async () => {
       await clear();
       await sql.end();
@@ -129,6 +170,10 @@ describe('re-registering a revoked kid through the route', () => {
 
     it('pg', async () => {
       await scenario(new PgDataset({ namespace: SYSTEM_NAMESPACE, sql }));
+    });
+
+    it('re-key, pg', async () => {
+      await rekeyScenario(new PgDataset({ namespace: SYSTEM_NAMESPACE, sql }));
     });
   });
 });

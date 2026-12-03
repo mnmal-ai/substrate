@@ -286,6 +286,7 @@ export type AuditEventKind =
   | 'key_created'
   | 'key_revoked'
   | 'key_rotated'
+  | 'key_rekeyed'
   | 'key_registered'
   | 'key_authority_updated'
   | 'invite_created'
@@ -305,6 +306,7 @@ export const AUDIT_EVENT_KINDS: ReadonlySet<AuditEventKind> = new Set<AuditEvent
   'key_created',
   'key_revoked',
   'key_rotated',
+  'key_rekeyed',
   'key_registered',
   'key_authority_updated',
   'invite_created',

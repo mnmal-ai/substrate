@@ -31,6 +31,7 @@
 
 import { ResolverFrameError } from '@mnmal-ai/substrate-core';
 import {
+  algorithmOfKey,
   and,
   decodeList,
   denyVerbs,
@@ -39,6 +40,7 @@ import {
   isKeyRowAlgorithm,
   type JwtAlgorithm,
   KEY_ROW_ALGORITHMS,
+  keyFingerprint,
   keyMatchesAlgorithm,
   or,
   requireCapability,
@@ -552,6 +554,80 @@ export async function installSystemNamespace(
   const isLive = (row: Row | undefined): boolean =>
     row !== undefined && row.revokedAt == null && row._deletedAt == null;
 
+  /**
+   * `updateKey { id, publicKey, algorithm? }`: replaces a live key's material,
+   * keeping its kid and grant. The target is revoked BEFORE the new row is
+   * inserted, because the live-kid unique index is checked per statement.
+   * Runs under the key-write lock, in the frame's transaction.
+   */
+  const rekey = async (
+    ctx: RequestContext,
+    args: ResolverArgs,
+    base: AutoCrudResolver
+  ): Promise<Row> => {
+    const params = args.params ?? {};
+    const extra = Object.keys(params).filter(
+      (k) => params[k] !== undefined && k !== 'id' && k !== 'publicKey' && k !== 'algorithm'
+    );
+    if (extra.length > 0) {
+      throw new ResolverFrameError(
+        'rekey_exclusive',
+        `Key: a re-key changes only publicKey and algorithm; send ${extra.join(', ')} in a separate update`,
+        { fields: extra }
+      );
+    }
+    const rows = await keysFor(args);
+    const target = rows.find((r) => r.id === params.id);
+    if (target === undefined || !isLive(target)) {
+      throw new ResolverFrameError(
+        'key_not_live',
+        `Key: '${String(params.id)}' is not a live key; only a live key can be re-keyed`
+      );
+    }
+    const pem = params.publicKey;
+    const key = typeof pem === 'string' ? readPublicKey(pem) : null;
+    if (typeof pem !== 'string' || key === null) {
+      throw new ResolverFrameError(
+        'invalid_public_key',
+        'Key: publicKey is not a readable public-key PEM (a private key is refused)',
+        { field: 'publicKey' }
+      );
+    }
+    // From the NEW key: the stored algorithm describes the key being replaced.
+    const algorithm = params.algorithm ?? algorithmOfKey(key);
+    assertAllowedAlgorithm({ algorithm, publicKey: pem }, opts.acceptedAlgorithms);
+
+    // The target's own fields carry over; server-managed `_` fields are the new row's own.
+    const { id: _id, publicKey: oldPem, algorithm: oldAlgorithm, revokedAt: _r, ...rest } = target;
+    const kept = Object.fromEntries(Object.entries(rest).filter(([k]) => !k.startsWith('_')));
+    const next: WriteRow = { ...kept, algorithm, publicKey: pem, revokedAt: null };
+    assertAdminSurvives(rows, target.id, next as Row);
+
+    await base(ctx, { ...args, params: { id: target.id, revokedAt: ctx.now.toISOString() } });
+    const ds = args.dataset ?? opts.dataset;
+    const written = await ds.write(KEY_TYPE, [next], {
+      identity: resolveIdentity(ctx),
+      now: ctx.now
+    });
+    const row = written.rows[0] ?? { ...next, id: written.ids[0] };
+    const kid = String(target.kid);
+    await emitAuditInTx(ctx, args, {
+      actorKid: resolveActorKid(ctx),
+      kind: 'key_rekeyed',
+      targetKid: kid,
+      clientIp: ctx.clientIp,
+      details: {
+        oldAlgorithm,
+        newAlgorithm: algorithm,
+        oldFingerprint: typeof oldPem === 'string' ? keyFingerprint(oldPem) : null,
+        newFingerprint: keyFingerprint(pem)
+      },
+      now: ctx.now
+    });
+    syncKid(args, kid, () => installFromResult(keyRegistry, row, kid, opts.onWarn));
+    return row as Row;
+  };
+
   const keyInterceptors: Record<string, (base: AutoCrudResolver) => AutoCrudResolver> = {
     createKey: (base) =>
       lockedKeyWrite(async (ctx: RequestContext, args: ResolverArgs) => {
@@ -592,6 +668,7 @@ export async function installSystemNamespace(
       }),
     updateKey: (base) =>
       lockedKeyWrite(async (ctx: RequestContext, args: ResolverArgs) => {
+        if (args.params?.publicKey !== undefined) return rekey(ctx, args, base);
         if (args.params?.kid !== undefined) {
           throw new Error('Key.kid is immutable; rotate or re-register instead of changing kid');
         }
@@ -599,11 +676,11 @@ export async function installSystemNamespace(
         const params = args.params ?? {};
         const rows = await keysFor(args);
         const target = rows.find((r) => r.id === params.id);
-        // Only enforce algorithm if the update touches it or the key — a revoke
-        // (which only sets `revokedAt`) must never fail on the algorithm policy.
-        // The merged row is checked, so an algorithm-only change is matched
-        // against the stored key.
-        if (params.algorithm !== undefined || params.publicKey !== undefined) {
+        // Only enforce algorithm if the update touches it — a revoke (which only
+        // sets `revokedAt`) must never fail on the algorithm policy. The merged
+        // row is checked, so an algorithm-only change is matched against the
+        // stored key. A new `publicKey` is a re-key, handled above.
+        if (params.algorithm !== undefined) {
           assertAllowedAlgorithm({ ...target, ...params }, opts.acceptedAlgorithms);
         }
         if (target !== undefined) {
