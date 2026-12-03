@@ -2,9 +2,9 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
-## Unreleased
+## 1.0.0-beta.24 (2026-12-03)
 
-ML-DSA-65 (FIPS 204, post-quantum) agent keys beside Ed25519. A server older than this release drops ML-DSA rows, so once any kid is re-keyed, roll forward and never back.
+Changes since 1.0.0-beta.23. ML-DSA-65 (FIPS 204, post-quantum) agent keys beside Ed25519 (#378). A server older than this release drops ML-DSA rows, so once any kid is re-keyed, roll forward and never back. An agent host signing with an ML-DSA-65 key needs this release of `@mnmal-ai/substrate` too: older versions sign every key as EdDSA, so its MCP calls get a 401.
 
 ### Added
 
@@ -32,6 +32,7 @@ ML-DSA-65 (FIPS 204, post-quantum) agent keys beside Ed25519. A server older tha
 ### Fixed
 
 - **The onboard route text** named `inviteToken` and an EdDSA-only flow. It now documents `code`, the required `keyName`, and ML-DSA-65 as the default algorithm.
+- **`/health` counts only real misfits (#377).** The codec also keeps under `$raw` the exact text of a value its column holds, such as a date not in `toISOString()` form, and the misfit count included those. A `$raw` entry now counts only when its field's column is NULL. On one live store the warning went from 480 misfits to 3.
 
 ## 1.0.0-beta.23 (2026-12-02)
 
