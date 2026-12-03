@@ -17,6 +17,7 @@ import type { Dataset, RequestContext, ResolverArgs, Row } from '@mnmal-ai/subst
 import { describe, expect, it } from 'vitest';
 import { installSystemNamespace } from '../../src/_system/install.js';
 import { SYSTEM_NAMESPACE } from '../../src/_system/types.js';
+import { edPublicPem } from './key-fixtures.js';
 
 const KID = 'agent@vanilla';
 
@@ -67,12 +68,14 @@ async function installed(): Promise<{
   return { store, snapshot, registry, keyRegistry };
 }
 
+const WRITE_THROUGH_PEM = edPublicPem();
+
 function keyParams(overrides: Record<string, unknown> = {}): Row {
   return {
     kid: KID,
     name: 'agent',
     algorithm: 'EdDSA',
-    publicKey: 'pk-write-through',
+    publicKey: WRITE_THROUGH_PEM,
     namespaces: 'probe',
     capabilities: 'read,mutate',
     revokedAt: null,
@@ -98,7 +101,7 @@ describe('_system key interceptors — write-through must not re-read', () => {
     // implementation gets rows=0 here and evicts the key it just created.
     const found = keyRegistry.lookup(KID);
     expect(found).not.toBeNull();
-    expect(found?.publicKey).toBe('pk-write-through');
+    expect(found?.publicKey).toBe(WRITE_THROUGH_PEM);
     expect(found?.capabilities).toEqual(['read', 'mutate']);
   });
 
@@ -169,7 +172,7 @@ describe('_system key interceptors — the cache follows committed writes only',
     } as unknown as ResolverArgs)) as Row;
     snapshot.rows = [created];
     await tx.settle(true);
-    expect(keyRegistry.lookup(KID)?.publicKey).toBe('pk-write-through');
+    expect(keyRegistry.lookup(KID)?.publicKey).toBe(WRITE_THROUGH_PEM);
   });
 
   it('a late commit callback does not revive a key revoked after it', async () => {

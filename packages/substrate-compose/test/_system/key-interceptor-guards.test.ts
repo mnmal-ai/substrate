@@ -12,6 +12,7 @@ import type { RequestContext, ResolverArgs, Row } from '@mnmal-ai/substrate-type
 import { describe, expect, it } from 'vitest';
 import { installSystemNamespace } from '../../src/_system/install.js';
 import { SYSTEM_NAMESPACE } from '../../src/_system/types.js';
+import { edPublicPem } from './key-fixtures.js';
 
 const CTX = {
   identity: {
@@ -40,7 +41,7 @@ async function setup() {
       kid,
       name: kid,
       algorithm: 'EdDSA',
-      publicKey: `pk-${kid}`,
+      publicKey: edPublicPem(),
       namespaces: '*',
       capabilities: 'read,mutate,admin',
       revokedAt: null,
@@ -148,23 +149,24 @@ describe('_system key interceptors — rotated kid', () => {
   async function rotated() {
     const ctx = await setup();
     await ctx.create('root@test');
-    const old = await ctx.create('agent@test', { capabilities: 'read', publicKey: 'pk-old' });
+    const old = await ctx.create('agent@test', { capabilities: 'read' });
     await ctx.call('updateKey', { id: old.id, revokedAt: LATER });
-    await ctx.create('agent@test', { capabilities: 'read', publicKey: 'pk-new' });
-    expect(ctx.keyRegistry.lookup('agent@test')?.publicKey).toBe('pk-new');
-    return { ...ctx, old };
+    const newKey = edPublicPem();
+    await ctx.create('agent@test', { capabilities: 'read', publicKey: newKey });
+    expect(ctx.keyRegistry.lookup('agent@test')?.publicKey).toBe(newKey);
+    return { ...ctx, old, newKey };
   }
 
   it('deleting the old revoked row keeps the live key', async () => {
-    const { call, keyRegistry, old } = await rotated();
+    const { call, keyRegistry, old, newKey } = await rotated();
     await call('deleteKey', { id: old.id });
-    expect(keyRegistry.lookup('agent@test')?.publicKey).toBe('pk-new');
+    expect(keyRegistry.lookup('agent@test')?.publicKey).toBe(newKey);
   });
 
   it('renaming the old revoked row keeps the live key', async () => {
-    const { call, keyRegistry, old } = await rotated();
+    const { call, keyRegistry, old, newKey } = await rotated();
     await call('updateKey', { id: old.id, name: 'retired' });
-    expect(keyRegistry.lookup('agent@test')?.publicKey).toBe('pk-new');
+    expect(keyRegistry.lookup('agent@test')?.publicKey).toBe(newKey);
   });
 });
 
