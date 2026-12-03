@@ -1,5 +1,5 @@
 /**
- * EdDSA agent-token minter: one signer and one set of claims for the MCP
+ * Agent-token minter (ML-DSA-65 or EdDSA, by key type): one signer and one set of claims for the MCP
  * client and bridges alike.
  *
  * The key is read and parsed at construction, so an unreadable credential fails
@@ -8,9 +8,15 @@
  * event handler, where a throw becomes an unhandled rejection.
  */
 
-import { createPrivateKey, sign as cryptoSign, type KeyObject } from 'node:crypto';
+import { createPrivateKey, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { BridgeCredential } from '@mnmal-ai/substrate-types';
+import {
+  algorithmOfKey,
+  MINTABLE_ALGORITHMS,
+  type MintableAlgorithm,
+  signJws
+} from './algorithms.js';
 
 const TTL_SECONDS = 3600;
 const REFRESH_SKEW = 60;
@@ -66,6 +72,7 @@ function b64url(buf: Buffer): string {
 
 function sign(
   kid: string,
+  alg: MintableAlgorithm,
   key: KeyObject,
   ns: ReadonlyArray<string>,
   capabilities: ReadonlyArray<string>,
@@ -73,7 +80,7 @@ function sign(
 ): { jwt: string; exp: number } {
   const now = Math.floor(Date.now() / 1000);
   const exp = now + TTL_SECONDS;
-  const header = b64url(Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT', kid }), 'utf8'));
+  const header = b64url(Buffer.from(JSON.stringify({ alg, typ: 'JWT', kid }), 'utf8'));
   const payload = b64url(
     Buffer.from(
       JSON.stringify({
@@ -88,7 +95,7 @@ function sign(
     )
   );
   const signingInput = `${header}.${payload}`;
-  const sig = cryptoSign(null, Buffer.from(signingInput, 'utf8'), key);
+  const sig = signJws(alg, key, Buffer.from(signingInput, 'utf8'));
   return { jwt: `${signingInput}.${b64url(sig)}`, exp };
 }
 
@@ -127,12 +134,25 @@ export interface TokenProviderOpts {
   audience?: string;
 }
 
-function readPrivateKey(keyPath: string, passphrase: string | undefined): KeyObject {
-  return createPrivateKey({
+interface LoadedKey {
+  key: KeyObject;
+  alg: MintableAlgorithm;
+}
+
+/** Reads the key and resolves its JWT alg; refuses a key type that is not minted. */
+function readPrivateKey(keyPath: string, passphrase: string | undefined): LoadedKey {
+  const key = createPrivateKey({
     key: readFileSync(keyPath, 'utf8'),
     format: 'pem',
     ...(passphrase !== undefined ? { passphrase } : {})
   });
+  const alg = MINTABLE_ALGORITHMS.find((a) => a === algorithmOfKey(key));
+  if (alg === undefined) {
+    throw new Error(
+      `key ${keyPath} is ${key.asymmetricKeyType ?? key.type}, not a supported signing key: use ML-DSA-65 or EdDSA`
+    );
+  }
+  return { key, alg };
 }
 
 /**
@@ -156,8 +176,8 @@ export function makeTokenProvider(
 ): () => string {
   // Eager: the returned closure captures only the parsed key, never the passphrase or `opts`.
   // Lazy: the passphrase is held until the first mint has to read the key, then dropped.
-  let loadKey: (() => KeyObject) | null = null;
-  let key: KeyObject | null = null;
+  let loadKey: (() => LoadedKey) | null = null;
+  let loaded: LoadedKey | null = null;
   if (opts.lazyKey === true) {
     const { keyPath } = cred;
     let passphrase = opts.passphrase;
@@ -167,21 +187,21 @@ export function makeTokenProvider(
       return k;
     };
   } else {
-    key = readPrivateKey(cred.keyPath, opts.passphrase);
+    loaded = readPrivateKey(cred.keyPath, opts.passphrase);
   }
   const ns = opts.namespaces ?? DEFAULT_NAMESPACES;
   const capabilities = opts.capabilities ?? DEFAULT_CAPABILITIES;
   const kid = cred.kid;
   let cached: { jwt: string; exp: number } | null = null;
   return () => {
-    if (key === null) {
-      // `key` is null only in the lazy branch, which always sets `loadKey`.
-      key = loadKey!();
+    if (loaded === null) {
+      // `loaded` is null only in the lazy branch, which always sets `loadKey`.
+      loaded = loadKey!();
       loadKey = null;
     }
     const now = Math.floor(Date.now() / 1000);
     if (cached === null || cached.exp - REFRESH_SKEW <= now) {
-      cached = sign(kid, key, ns, capabilities, opts.audience);
+      cached = sign(kid, loaded.alg, loaded.key, ns, capabilities, opts.audience);
     }
     return cached.jwt;
   };
