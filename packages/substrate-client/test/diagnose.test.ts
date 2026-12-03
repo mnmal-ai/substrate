@@ -369,6 +369,18 @@ describe('diagnose', () => {
       expect(c).toMatchObject({ status: 'no', fix: 'rekey or revoke b@Box' });
     });
 
+    it('a skipped file key and a locked row each get their own fix', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true), key('b@Box', 'EdDSA')], {
+        auth: {
+          algorithms: ['ML-DSA-65'],
+          skippedFileKeys: [{ index: 0, kid: 'f@Box', alg: 'RS256' }]
+        }
+      });
+      expect(c?.fix).toBe(
+        'rekey or revoke b@Box; replace or remove f@Box in SUBSTRATE_AUTH_KEY_REGISTRY'
+      );
+    });
+
     it('a skipped file key: no', async () => {
       const c = await run([key('a@Box', 'ML-DSA-65', true)], {
         auth: {
@@ -376,7 +388,10 @@ describe('diagnose', () => {
           skippedFileKeys: [{ index: 0, kid: 'f@Box', alg: 'RS256' }]
         }
       });
-      expect(c).toMatchObject({ status: 'no', fix: 'rekey or revoke f@Box' });
+      expect(c).toMatchObject({
+        status: 'no',
+        fix: 'replace or remove f@Box in SUBSTRATE_AUTH_KEY_REGISTRY'
+      });
     });
 
     it('config 403 still evaluates keys', async () => {
@@ -391,6 +406,8 @@ describe('diagnose', () => {
       const c = await run([key('a@Box', 'ML-DSA-65', true)], { auth: withFile('EdDSA') });
       expect(c?.status).toBe('ok');
       expect(c?.detail).toContain('1 of 2 keys are not post-quantum: f@Box (file key);');
+      expect(c?.detail).toContain('replace f@Box in SUBSTRATE_AUTH_KEY_REGISTRY');
+      expect(c?.detail).not.toContain('substrate-admin rekey');
     });
 
     it('is all-PQ only when file keys are too', async () => {

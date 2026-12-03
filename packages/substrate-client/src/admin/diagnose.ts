@@ -378,10 +378,9 @@ function postQuantumCheck(
     alg: string;
   }>;
   const isPq = (alg: string): boolean => (POST_QUANTUM_ALGORITHMS as ReadonlySet<string>).has(alg);
-  const notPq = [
-    ...keys.filter((k) => !isPq(algOf(k))).map((k) => String(k.kid)),
-    ...fileKeys.filter((k) => !isPq(k.alg)).map((k) => `${k.kid ?? '(no kid)'} (file key)`)
-  ];
+  const notPqRows = keys.filter((k) => !isPq(algOf(k))).map((k) => String(k.kid));
+  const notPqFiles = fileKeys.filter((k) => !isPq(k.alg)).map((k) => k.kid ?? '(no kid)');
+  const notPq = [...notPqRows, ...notPqFiles.map((k) => `${k} (file key)`)];
   const total = keys.length + fileKeys.length;
   const names = (rows: readonly Row[]): string => rows.map((k) => String(k.kid)).join(', ');
   const skippedNames = skipped
@@ -396,7 +395,6 @@ function postQuantumCheck(
           ? '; accepted algorithms unknown: GET /config gave no auth section'
           : `; accepted algorithms unknown: GET /config unavailable${configStatus === undefined ? '' : ` (HTTP ${configStatus})`}`;
   if (locked.length > 0 || skipped.length > 0) {
-    const bad = [names(locked), skippedNames].filter((n) => n !== '').join(', ');
     checks.no(
       CHECK_PQ,
       [
@@ -407,7 +405,12 @@ function postQuantumCheck(
       ]
         .filter((p) => p !== '')
         .join('; ') + note,
-      `rekey or revoke ${bad}`
+      [
+        locked.length > 0 ? `rekey or revoke ${names(locked)}` : '',
+        skipped.length > 0 ? `replace or remove ${skippedNames} in SUBSTRATE_AUTH_KEY_REGISTRY` : ''
+      ]
+        .filter((p) => p !== '')
+        .join('; ')
     );
   } else if (notPq.length === 0) {
     checks.ok(
@@ -420,7 +423,14 @@ function postQuantumCheck(
     checks.ok(
       CHECK_PQ,
       `${notPq.length} of ${total} ${fileKeys.length === 0 ? 'live keys' : 'keys'} are not post-quantum: ${notPq.join(', ')}; ` +
-        `generate an ML-DSA-65 key on each holder's host, then substrate-admin rekey <kid> --pubkey <file>${note}`
+        `generate an ML-DSA-65 key on each holder's host, then ${[
+          notPqRows.length > 0 ? 'substrate-admin rekey <kid> --pubkey <file>' : '',
+          notPqFiles.length > 0
+            ? `replace ${notPqFiles.join(', ')} in SUBSTRATE_AUTH_KEY_REGISTRY`
+            : ''
+        ]
+          .filter((p) => p !== '')
+          .join('; ')}${note}`
     );
   }
 }
