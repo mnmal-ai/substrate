@@ -51,6 +51,13 @@ function asStringArray(value: unknown): Array<string> {
   return value.filter((v): v is string => typeof v === 'string');
 }
 
+/** Refusal codes a peer gives a key algorithm it cannot take. */
+const ALGORITHM_REFUSALS: ReadonlySet<string> = new Set([
+  'unsupported_algorithm',
+  'invalid_algorithm',
+  'algorithm_not_accepted'
+]);
+
 /** Map the callee's response into a specific operator-facing message. */
 function registerFailure(status: number, body: unknown, origin: string): AdminCliError {
   const code =
@@ -85,8 +92,11 @@ function registerFailure(status: number, body: unknown, origin: string): AdminCl
     typeof body === 'object' && body !== null
       ? String((body as Record<string, unknown>).message ?? '')
       : '';
+  const hint = ALGORITHM_REFUSALS.has(String(code))
+    ? ' — if that server predates ML-DSA-65, retry with `--algorithm ed25519`'
+    : '';
   return new AdminCliError(
-    `${origin} refused the registration (HTTP ${status})${message.length > 0 ? `: ${oneLine(message)}` : ''}`,
+    `${origin} refused the registration (HTTP ${status})${message.length > 0 ? `: ${oneLine(message)}` : ''}${hint}`,
     3
   );
 }

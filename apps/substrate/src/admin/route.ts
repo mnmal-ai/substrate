@@ -75,10 +75,12 @@ export const REVOKE_EXIT_CODES: Record<KeyMutationRefusal['code'], number> = {
  */
 export const REKEY_EXIT_CODES: Record<string, number> = {
   key_not_live: 2,
+  unknown_kid: 2,
   algorithm_not_accepted: 3,
   algorithm_key_mismatch: 4,
   unsupported_algorithm: 4,
   invalid_public_key: 4,
+  weak_public_key: 4,
   rekey_exclusive: 4
 };
 

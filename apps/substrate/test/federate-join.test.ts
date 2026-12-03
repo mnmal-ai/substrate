@@ -152,6 +152,20 @@ describe('runJoin', () => {
     });
   }
 
+  it.each(['unsupported_algorithm', 'invalid_algorithm', 'algorithm_not_accepted'])(
+    'hints at --algorithm ed25519 when the peer refuses the algorithm (%s)',
+    async (code) => {
+      const peer = stubPeer({ status: 400, body: { code, message: 'no' }, raw: '' });
+      await expect(
+        runJoin(
+          { token: TOKEN, name: 'peer-b', keyOut: pathJoin(dir, 'a.key') },
+          { httpJson: peer.fn }
+        )
+      ).rejects.toThrow(/--algorithm ed25519/);
+      expect(existsSync(pathJoin(dir, 'a.key'))).toBe(false);
+    }
+  );
+
   it('names the token origin in a network failure, not just the host', async () => {
     // The origin came from the token, so a wrong-URL mint and a dead peer are
     // different faults — the message must let the operator tell them apart.

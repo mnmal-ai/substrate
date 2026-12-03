@@ -266,7 +266,7 @@ export async function readKeyById(
 /**
  * Read a public-key PEM from disk and return it verbatim with the Key row algorithm
  * its type implies. Throws AdminCliError(2) on an unreadable file, a private-key PEM
- * (no `BEGIN PUBLIC KEY` header, so a wrong file passed to `--pubkey` never leaks), an
+ * (any PRIVATE KEY armour, or no `BEGIN PUBLIC KEY` header, so a wrong file passed to `--pubkey` never leaks), an
  * unparseable PEM, or a key type outside `KEY_ROW_ALGORITHMS`.
  */
 export function readPublicKey(path: string): { pem: string; algorithm: KeyRowAlgorithm } {
@@ -276,6 +276,12 @@ export function readPublicKey(path: string): { pem: string; algorithm: KeyRowAlg
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new AdminCliError(`cannot read --pubkey '${path}': ${msg}`, 2);
+  }
+  if (/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(pem)) {
+    throw new AdminCliError(
+      `--pubkey '${path}' holds a PRIVATE key — pass the public half only`,
+      2
+    );
   }
   if (!pem.includes('BEGIN PUBLIC KEY')) {
     throw new AdminCliError(

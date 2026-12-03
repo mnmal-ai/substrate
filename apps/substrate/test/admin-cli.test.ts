@@ -1186,7 +1186,21 @@ describe('readPublicKey', () => {
     ]) {
       const p = join(dir, 'priv.key');
       writeFileSync(p, priv.toString());
-      expect(() => readPublicKey(p)).toThrow(/not a public-key PEM/);
+      expect(() => readPublicKey(p)).toThrow(/PRIVATE key/);
+    }
+  });
+});
+
+describe('readPublicKey — combined public and private blocks', () => {
+  it('refuses a file holding a public block AND a private block', () => {
+    const kp = mintKeypair('ML-DSA-65');
+    const d = mkdtempSync(join(tmpdir(), 'substrate-combined-'));
+    const p = join(d, 'both.pem');
+    writeFileSync(p, `${kp.publicPem}${kp.privatePem}`);
+    try {
+      expect(() => readPublicKey(p)).toThrow(/PRIVATE key/);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
     }
   });
 });
@@ -1352,6 +1366,27 @@ describe('substrate-admin rekey', () => {
       )
     ).rejects.toMatchObject({ exitCode: REKEY_EXIT_CODES.key_not_live });
     void err;
+  });
+
+  it.each([
+    ['unknown_kid', 404, 2],
+    ['weak_public_key', 400, 4]
+  ])('maps %s to its exit code', async (code, status, exitCode) => {
+    const pub = join(dir, 'new.pub');
+    writeFileSync(pub, mintKeypair('ML-DSA-65').publicPem);
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ code, message: 'refused' }), {
+        status,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as FetchLike;
+    await expect(
+      rekeyCommand(
+        ['rekey', 'holder@host', '--pubkey', pub, '--url', LOCAL],
+        env,
+        () => {},
+        fetchImpl
+      )
+    ).rejects.toMatchObject({ exitCode });
   });
 
   it('usage errors: no kid, no --pubkey', async () => {
