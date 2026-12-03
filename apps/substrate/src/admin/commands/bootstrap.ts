@@ -11,7 +11,11 @@ import { existsSync, linkSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path';
 import { encodeList, KEY_TYPE, SYSTEM_NAMESPACE } from '@mnmal-ai/substrate-compose';
 import { assertNotMigrating, PgDataset, runMigrations } from '@mnmal-ai/substrate-dataset-pg';
-import { ADMIN_CAPABILITIES } from '@mnmal-ai/substrate-policy';
+import {
+  ADMIN_CAPABILITIES,
+  DEFAULT_MINT_ALGORITHM,
+  type MintableAlgorithm
+} from '@mnmal-ai/substrate-policy';
 import type { Sql } from 'postgres';
 import postgres from 'postgres';
 import { validateArgv } from '../argv.js';
@@ -19,6 +23,7 @@ import { systemTypeDefLookup } from '../dataset.js';
 import { type AdminCliEnv, bootstrapKidPath, resolveDefaultKeyPath } from '../env.js';
 import { AdminCliError } from '../errors.js';
 import {
+  algorithmFlag,
   BootstrapError,
   base64Url,
   DEFAULT_ADMIN_CAPABILITY,
@@ -59,7 +64,8 @@ export function seedCapabilities(adminCapability: string): Array<string> {
 export async function runBootstrap(
   env: AdminCliEnv,
   wantsEncrypt = false,
-  openSql: (url: string) => Sql = postgres
+  openSql: (url: string) => Sql = postgres,
+  alg: MintableAlgorithm = DEFAULT_MINT_ALGORITHM
 ): Promise<BootstrapResult> {
   const storeSpec = env.SUBSTRATE_DATABASE_URL;
   if (storeSpec === undefined || storeSpec.length === 0) {
@@ -98,7 +104,11 @@ export async function runBootstrap(
   // fails loud without a pg round-trip. `generateAdminKeypair` throws
   // AdminCliError(6) when --encrypt is set but SUBSTRATE_ADMIN_KEY_PASSPHRASE is
   // missing/empty.
-  const { publicKeyPem, privateKeyPem, encrypted } = generateAdminKeypair(env, wantsEncrypt);
+  const { publicKeyPem, privateKeyPem, encrypted, algorithm } = generateAdminKeypair(
+    env,
+    wantsEncrypt,
+    alg
+  );
 
   const sql = openSql(storeSpec);
   let dataset: PgDataset;
@@ -161,7 +171,7 @@ export async function runBootstrap(
               id: kid,
               kid, // bootstrap's principal id IS its UUID (no token change)
               name: 'bootstrap-admin',
-              algorithm: 'EdDSA',
+              algorithm,
               publicKey: publicKeyPem,
               namespaces: '*',
               capabilities: encodeList(seededCapabilities),
@@ -221,6 +231,7 @@ export function formatBootstrapOutput(result: BootstrapResult): string {
 
 export interface BootstrapArgs {
   wantsEncrypt: boolean;
+  algorithm: MintableAlgorithm;
 }
 
 export function parseBootstrapArgs(argv: ReadonlyArray<string>): BootstrapArgs {
@@ -238,13 +249,23 @@ function parseBootstrapArgsInner(argv: ReadonlyArray<string>): BootstrapArgs {
   const rest = argv.slice(1);
   validateArgv('bootstrap', rest);
   let wantsEncrypt = false;
-  for (const tok of rest) {
+  let algorithm: MintableAlgorithm = DEFAULT_MINT_ALGORITHM;
+  let algorithmSeen = false;
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i];
     if (tok === '--encrypt') {
       if (wantsEncrypt) {
         throw new AdminCliError('bootstrap: --encrypt specified more than once', 1);
       }
       wantsEncrypt = true;
+    } else if (tok === '--algorithm') {
+      if (algorithmSeen) {
+        throw new AdminCliError('bootstrap: --algorithm specified more than once', 1);
+      }
+      algorithmSeen = true;
+      algorithm = algorithmFlag('bootstrap', rest[i + 1]);
+      i += 1;
     }
   }
-  return { wantsEncrypt };
+  return { wantsEncrypt, algorithm };
 }

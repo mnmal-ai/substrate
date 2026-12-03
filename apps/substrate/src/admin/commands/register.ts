@@ -1,5 +1,5 @@
 /**
- * `register` — add an existing ed25519 public key as an agent Key.
+ * `register` — add an existing public key as an agent Key.
  *
  * `--ns` is REQUIRED and has no default, because a default here is an unbounded
  * grant nobody chose. The route path also writes the directory row in the same
@@ -24,7 +24,7 @@ import type { AdminCliEnv } from '../env.js';
 import { AdminCliError } from '../errors.js';
 import { grantLines } from '../grant-display.js';
 import { resolveAdminAuth } from '../identity.js';
-import { ACTOR_HINT, base64Url, CLI_ACTOR_KID, readEd25519PublicKey } from '../keys.js';
+import { ACTOR_HINT, base64Url, CLI_ACTOR_KID, readPublicKey } from '../keys.js';
 import { argvError } from '../usage.js';
 
 export interface RegisterArgs {
@@ -255,7 +255,7 @@ export async function runRegister(
   }
   // Validate + read the pubkey BEFORE opening the dataset so a bad file bails
   // without a pg round-trip.
-  const publicKeyPem = readEd25519PublicKey(args.pubkeyPath);
+  const { pem: publicKeyPem, algorithm } = readPublicKey(args.pubkeyPath);
   const shaFull = createHash('sha256').update(publicKeyPem).digest();
   const fingerprint = `sha256:${base64Url(shaFull).slice(0, 8)}`;
   const namespaces = encodeList(args.namespaces);
@@ -294,7 +294,7 @@ export async function runRegister(
             ...(rowId !== undefined && { id: rowId }),
             kid: args.kid,
             name: args.name,
-            algorithm: 'EdDSA',
+            algorithm,
             publicKey: publicKeyPem,
             namespaces,
             capabilities,
@@ -360,7 +360,7 @@ export async function runRegisterViaRoute(
       1
     );
   }
-  const publicKeyPem = readEd25519PublicKey(args.pubkeyPath);
+  const { pem: publicKeyPem, algorithm } = readPublicKey(args.pubkeyPath);
   const fingerprint = `sha256:${base64Url(createHash('sha256').update(publicKeyPem).digest()).slice(0, 8)}`;
 
   const auth = resolveAdminAuth(env, baseUrl);
@@ -374,7 +374,7 @@ export async function runRegisterViaRoute(
     kid: args.kid,
     publicKey: publicKeyPem,
     name: args.name,
-    algorithm: 'EdDSA',
+    algorithm,
     namespaces: args.namespaces,
     capabilities: args.capabilities,
     allowAdmin: args.allowAdmin,

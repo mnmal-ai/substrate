@@ -8,9 +8,18 @@
  * and is nonetheless an admin.
  */
 
-import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isActiveAdminKeyRow, KEY_TYPE } from '@mnmal-ai/substrate-compose';
+import {
+  algorithmOfKey,
+  DEFAULT_MINT_ALGORITHM,
+  KEY_ROW_ALGORITHMS,
+  type KeyRowAlgorithm,
+  type MintableAlgorithm,
+  nodeKeyType,
+  parseAlgorithmFlag
+} from '@mnmal-ai/substrate-policy';
 import type { Dataset, Row, RowMetadata } from '@mnmal-ai/substrate-types';
 import type { AdminCliEnv } from './env.js';
 import { AdminCliError } from './errors.js';
@@ -48,10 +57,42 @@ export interface KeypairResult {
   publicKeyPem: string;
   privateKeyPem: string;
   encrypted: boolean;
+  algorithm: MintableAlgorithm;
 }
 
 /**
- * Mint an ed25519 keypair for `bootstrap` / `rotate`. When `wantsEncrypt` is
+ * Generate a keypair of `alg` as SPKI / PKCS#8 PEM. `encrypt` wraps the private key in
+ * PBES2 (aes-256-cbc). `generate` is the test seam. An ML-DSA failure becomes a
+ * `BootstrapError` naming the runtime's OpenSSL and the Ed25519 escape hatch, because
+ * Node reports it as a bare "unsupported key type".
+ */
+export function mintKeypair(
+  alg: MintableAlgorithm,
+  generate: typeof generateKeyPairSync = generateKeyPairSync,
+  encrypt?: { passphrase: string }
+): { privatePem: string; publicPem: string } {
+  try {
+    const { privateKey, publicKey } = generate(nodeKeyType(alg) as 'ed25519', {
+      publicKeyEncoding: { format: 'pem', type: 'spki' },
+      privateKeyEncoding: {
+        format: 'pem',
+        type: 'pkcs8',
+        ...(encrypt !== undefined ? { cipher: 'aes-256-cbc', passphrase: encrypt.passphrase } : {})
+      }
+    });
+    return { privatePem: privateKey.toString(), publicPem: publicKey.toString() };
+  } catch (err) {
+    if (alg !== 'ML-DSA-65') throw err;
+    throw new BootstrapError(
+      `this runtime cannot generate ML-DSA-65 keys (node ${process.versions.node}, OpenSSL ${process.versions.openssl}; ML-DSA needs OpenSSL 3.5 or newer): ${err instanceof Error ? err.message : String(err)}. ` +
+        'Use a newer Node, or pass --algorithm ed25519.',
+      1
+    );
+  }
+}
+
+/**
+ * Mint a keypair for `bootstrap` / `rotate` / onboarding. When `wantsEncrypt` is
  * true, the private-key PEM is PKCS#8+PBES2 (aes-256-cbc) encrypted with
  * `SUBSTRATE_ADMIN_KEY_PASSPHRASE` — the env var MUST be set to a non-empty value
  * or this helper hard-errors. When false, the PEM is cleartext PKCS#8.
@@ -60,39 +101,44 @@ export interface KeypairResult {
  * public key from pg, so the encrypted-ness of the on-disk private key has no
  * server-side coupling.
  */
-export function generateAdminKeypair(env: AdminCliEnv, wantsEncrypt: boolean): KeypairResult {
+export function generateAdminKeypair(
+  env: AdminCliEnv,
+  wantsEncrypt: boolean,
+  alg: MintableAlgorithm = DEFAULT_MINT_ALGORITHM
+): KeypairResult {
+  let passphrase: string | undefined;
   if (wantsEncrypt) {
-    const passphrase = env.SUBSTRATE_ADMIN_KEY_PASSPHRASE;
+    passphrase = env.SUBSTRATE_ADMIN_KEY_PASSPHRASE;
     if (passphrase === undefined || passphrase.length === 0) {
       throw new AdminCliError(
         '--encrypt requires SUBSTRATE_ADMIN_KEY_PASSPHRASE to be set to a non-empty value',
         6
       );
     }
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519', {
-      publicKeyEncoding: { format: 'pem', type: 'spki' },
-      privateKeyEncoding: {
-        format: 'pem',
-        type: 'pkcs8',
-        cipher: 'aes-256-cbc',
-        passphrase
-      }
-    });
-    return {
-      publicKeyPem: publicKey.toString(),
-      privateKeyPem: privateKey.toString(),
-      encrypted: true
-    };
   }
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519', {
-    publicKeyEncoding: { format: 'pem', type: 'spki' },
-    privateKeyEncoding: { format: 'pem', type: 'pkcs8' }
-  });
+  const { privatePem, publicPem } = mintKeypair(
+    alg,
+    generateKeyPairSync,
+    passphrase !== undefined ? { passphrase } : undefined
+  );
   return {
-    publicKeyPem: publicKey.toString(),
-    privateKeyPem: privateKey.toString(),
-    encrypted: false
+    publicKeyPem: publicPem,
+    privateKeyPem: privatePem,
+    encrypted: wantsEncrypt,
+    algorithm: alg
   };
+}
+
+/** Parse `--algorithm <v>`: an unknown value names the two accepted ones. */
+export function algorithmFlag(cmd: string, v: string | undefined): MintableAlgorithm {
+  const alg = v === undefined ? null : parseAlgorithmFlag(v);
+  if (alg === null) {
+    throw new AdminCliError(
+      `${cmd}: --algorithm must be ml-dsa-65 or ed25519${v === undefined ? '' : ` (got '${v}')`}`,
+      1
+    );
+  }
+  return alg;
 }
 
 export class BootstrapError extends Error {
@@ -194,40 +240,38 @@ export async function readKeyById(
 }
 
 /**
- * Read a public-key PEM from disk and assert it is Ed25519. Returns the PEM
- * text verbatim for storage on the Key row. Throws AdminCliError(2) on a
- * missing/unreadable file, a private-key PEM (missing `BEGIN PUBLIC KEY`
- * header — prevents accidental private-key leakage when the operator passes
- * the wrong file to `--pubkey`), an unparseable PEM, or a non-ed25519 key.
- * `register` only mints/accepts Ed25519 agent identities (the one alg the
- * verifier + signer support).
+ * Read a public-key PEM from disk and return it verbatim with the Key row algorithm
+ * its type implies. Throws AdminCliError(2) on an unreadable file, a private-key PEM
+ * (no `BEGIN PUBLIC KEY` header, so a wrong file passed to `--pubkey` never leaks), an
+ * unparseable PEM, or a key type outside `KEY_ROW_ALGORITHMS`.
  */
-export function readEd25519PublicKey(path: string): string {
+export function readPublicKey(path: string): { pem: string; algorithm: KeyRowAlgorithm } {
   let pem: string;
   try {
     pem = readFileSync(path, 'utf8');
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new AdminCliError(`register: cannot read --pubkey '${path}': ${msg}`, 2);
+    throw new AdminCliError(`cannot read --pubkey '${path}': ${msg}`, 2);
   }
   if (!pem.includes('BEGIN PUBLIC KEY')) {
     throw new AdminCliError(
-      `register: --pubkey '${path}' is not a public-key PEM (missing 'BEGIN PUBLIC KEY' header) — did you pass the private key by mistake?`,
+      `--pubkey '${path}' is not a public-key PEM (missing 'BEGIN PUBLIC KEY' header) — did you pass the private key by mistake?`,
       2
     );
   }
-  let keyType: string | undefined;
+  let key: KeyObject;
   try {
-    keyType = createPublicKey(pem).asymmetricKeyType;
+    key = createPublicKey(pem);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new AdminCliError(`register: --pubkey '${path}' is not a valid public key: ${msg}`, 2);
+    throw new AdminCliError(`--pubkey '${path}' is not a valid public key: ${msg}`, 2);
   }
-  if (keyType !== 'ed25519') {
+  const algorithm = algorithmOfKey(key);
+  if (algorithm === null) {
     throw new AdminCliError(
-      `register: --pubkey '${path}' is ${keyType ?? 'unknown'}, expected ed25519`,
+      `--pubkey '${path}' is ${key.asymmetricKeyType ?? 'unknown'}, expected one of ${KEY_ROW_ALGORITHMS.join(', ')}`,
       2
     );
   }
-  return pem;
+  return { pem, algorithm };
 }

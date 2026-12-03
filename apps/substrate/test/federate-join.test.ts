@@ -1,3 +1,4 @@
+import { createPrivateKey } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pathJoin } from 'node:path';
@@ -40,6 +41,27 @@ const ok201: HttpJsonResult = {
 };
 
 describe('runJoin', () => {
+  it('--algorithm ed25519 generates and sends an Ed25519 key', async () => {
+    const keyOut = pathJoin(dir, 'ed.key');
+    const peer = stubPeer(ok201);
+    await runJoin(
+      { token: TOKEN, name: 'peer-b', keyOut, algorithm: 'EdDSA' },
+      { httpJson: peer.fn, hostname: () => 'a-host' }
+    );
+    expect(peer.calls[0]?.body).toMatchObject({ algorithm: 'EdDSA' });
+    expect(createPrivateKey(readFileSync(keyOut, 'utf8')).asymmetricKeyType).toBe('ed25519');
+  });
+
+  it('parseJoinArgs reads --algorithm and refuses an unknown one', () => {
+    expect(
+      parseJoinArgs(['join', '--algorithm', 'ed25519'], { SUBSTRATE_JOIN_TOKEN: TOKEN }).algorithm
+    ).toBe('EdDSA');
+    expect(parseJoinArgs(['join'], { SUBSTRATE_JOIN_TOKEN: TOKEN }).algorithm).toBeUndefined();
+    expect(() =>
+      parseJoinArgs(['join', '--algorithm', 'rsa'], { SUBSTRATE_JOIN_TOKEN: TOKEN })
+    ).toThrow(/ml-dsa-65.*ed25519/);
+  });
+
   it('redeems and writes the private key at 0600', async () => {
     const keyOut = pathJoin(dir, 'peer-b.key');
     const peer = stubPeer(ok201);
@@ -58,7 +80,9 @@ describe('runJoin', () => {
     expect(peer.calls[0]?.url).toBe(`${ORIGIN}/substrate/v1/_system/register`);
     const sent = peer.calls[0]?.body as Record<string, unknown>;
     expect(sent.code).toBe('invite-code-1');
-    expect(sent.algorithm).toBe('EdDSA');
+    expect(sent.algorithm).toBe('ML-DSA-65');
+    expect(readFileSync(keyOut, 'utf8')).toContain('BEGIN PRIVATE KEY');
+    expect(createPrivateKey(readFileSync(keyOut, 'utf8')).asymmetricKeyType).toBe('ml-dsa-65');
     expect(sent.keyName).toBe('bridge from a-host');
     expect(String(sent.publicKey)).toContain('BEGIN PUBLIC KEY');
   });

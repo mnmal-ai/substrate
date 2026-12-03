@@ -127,11 +127,44 @@ describe.skipIf(!POSTGRES_URL)('substrate-admin bootstrap', () => {
     const { rows } = await dataset.read(KEY_TYPE, {});
     expect(rows).toHaveLength(1);
     expect(rows[0]?.name).toBe('bootstrap-admin');
-    expect(rows[0]?.algorithm).toBe('EdDSA');
+    expect(rows[0]?.algorithm).toBe('ML-DSA-65');
+    expect(createPrivateKey({ key: pem }).asymmetricKeyType).toBe('ml-dsa-65');
     expect(rows[0]?.namespaces).toBe('*');
     expect(rows[0]?.capabilities).toBe('read,mutate,admin');
     // Bootstrap's principal id IS its UUID — kid and id must be identical.
     expect(rows[0]?.kid).toBe(rows[0]?.id);
+  });
+
+  it('bootstrap --algorithm ed25519 mints Ed25519', async () => {
+    const exitCode = await main(
+      ['bootstrap', '--algorithm', 'ed25519'],
+      { SUBSTRATE_DATABASE_URL: POSTGRES_URL as string, SUBSTRATE_ADMIN_KEY_PATH: keyPath },
+      (s) => out.push(s),
+      (s) => err.push(s)
+    );
+    expect(exitCode).toBe(0);
+    expect(createPrivateKey({ key: readFileSync(keyPath, 'utf8') }).asymmetricKeyType).toBe(
+      'ed25519'
+    );
+    const { rows } = await new PgDataset({ namespace: SYSTEM_NAMESPACE, sql }).read(KEY_TYPE, {});
+    expect(rows[0]?.algorithm).toBe('EdDSA');
+  });
+
+  it('bootstrap --encrypt writes an encrypted ML-DSA key that loads with its passphrase', async () => {
+    const exitCode = await main(
+      ['bootstrap', '--encrypt'],
+      {
+        SUBSTRATE_DATABASE_URL: POSTGRES_URL as string,
+        SUBSTRATE_ADMIN_KEY_PATH: keyPath,
+        SUBSTRATE_ADMIN_KEY_PASSPHRASE: 'pw-ml'
+      },
+      (s) => out.push(s),
+      (s) => err.push(s)
+    );
+    expect(exitCode).toBe(0);
+    const pem = readFileSync(keyPath, 'utf8');
+    expect(() => createPrivateKey({ key: pem })).toThrow();
+    expect(createPrivateKey({ key: pem, passphrase: 'pw-ml' }).asymmetricKeyType).toBe('ml-dsa-65');
   });
 
   it('second bootstrap run → exits with "already bootstrapped" error', async () => {

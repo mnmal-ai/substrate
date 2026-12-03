@@ -12,7 +12,7 @@
  * clobbering `~/.config/substrate/admin.key`.
  */
 
-import { createPrivateKey, generateKeyPairSync, verify } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -26,6 +26,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { FetchLike } from '@mnmal-ai/substrate-client';
 import { AUDIT_EVENT_TYPE, KEY_TYPE, SYSTEM_NAMESPACE } from '@mnmal-ai/substrate-compose';
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -33,12 +34,16 @@ import pkg from '../package.json' with { type: 'json' };
 import {
   type AdminCliEnv,
   AdminCliError,
+  BootstrapError,
   describeAdminTarget,
   formatBootstrapOutput,
   formatRevokeOutput,
   formatRotateOutput,
+  generateAdminKeypair,
   isEntrypointPath,
+  keygenCommand,
   main,
+  mintKeypair,
   type OpenDatasetFn,
   type OpenedDataset,
   openPgDataset,
@@ -47,7 +52,9 @@ import {
   parseRegisterArgs,
   parseRotateArgs,
   parseUpdateArgs,
-  readEd25519PublicKey,
+  REKEY_EXIT_CODES,
+  readPublicKey,
+  rekeyCommand,
   resolveAdminAuth,
   resolveAdminTarget,
   resolveDefaultKeyPath,
@@ -459,6 +466,59 @@ describe('substrate-admin rotate', () => {
     expect((await dataset.read(AUDIT_EVENT_TYPE, {})).rows).toHaveLength(0);
   });
 
+  it('rotate moves an EdDSA admin to ML-DSA-65 and keeps its kid', async () => {
+    await seedKey(dataset, {
+      id: 'kidEd',
+      kid: 'ed-admin@host',
+      name: 'n',
+      namespaces: '*',
+      capabilities: 'admin'
+    });
+    const code = await main(
+      ['rotate', 'ed-admin@host', '--out', outPath],
+      env,
+      (s) => out.push(s),
+      (s) => err.push(s),
+      opener
+    );
+    expect(code).toBe(0);
+    const live = (await dataset.read(KEY_TYPE, {})).rows.filter((r) => r.revokedAt == null);
+    expect(live).toHaveLength(1);
+    expect(live[0]?.kid).toBe('ed-admin@host');
+    expect(live[0]?.algorithm).toBe('ML-DSA-65');
+    expect(createPublicKey(String(live[0]?.publicKey)).asymmetricKeyType).toBe('ml-dsa-65');
+    expect(createPrivateKey(readFileSync(outPath, 'utf8')).asymmetricKeyType).toBe('ml-dsa-65');
+  });
+
+  it('rotate --algorithm ed25519 mints Ed25519, and an unknown algorithm is an argv error', async () => {
+    await seedKey(dataset, {
+      id: 'kidEd',
+      kid: 'ed-admin@host',
+      name: 'n',
+      namespaces: '*',
+      capabilities: 'admin'
+    });
+    expect(
+      await main(
+        ['rotate', 'ed-admin@host', '--out', outPath, '--algorithm', 'ed25519'],
+        env,
+        (s) => out.push(s),
+        (s) => err.push(s),
+        opener
+      )
+    ).toBe(0);
+    expect(createPrivateKey(readFileSync(outPath, 'utf8')).asymmetricKeyType).toBe('ed25519');
+    const bad = await main(
+      ['rotate', 'ed-admin@host', '--out', `${outPath}2`, '--algorithm', 'rsa'],
+      env,
+      (s) => out.push(s),
+      (s) => err.push(s),
+      opener
+    );
+    expect(bad).toBe(1);
+    expect(err.join('')).toMatch(/ml-dsa-65.*ed25519/);
+  });
+
   it('happy path → new key inserted, old revoked, ONE key_rotated audit event, private key at --out (0600)', async () => {
     await seedKey(dataset, {
       id: 'kidOld',
@@ -501,7 +561,7 @@ describe('substrate-admin rotate', () => {
     expect(newRow?.name).toBe('preserved-name');
     expect(newRow?.namespaces).toBe('ns-a,ns-b');
     expect(newRow?.capabilities).toBe('admin,read');
-    expect(newRow?.algorithm).toBe('EdDSA');
+    expect(newRow?.algorithm).toBe('ML-DSA-65');
     expect(newRow?.revokedAt).toBeNull();
     // Principal (kid) survives rotation — the new row's kid is the OLD row's kid.
     expect(newRow?.kid).toBe('old-principal@host');
@@ -1063,7 +1123,7 @@ describe('parseRegisterArgs', () => {
   });
 });
 
-describe('readEd25519PublicKey', () => {
+describe('readPublicKey', () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'substrate-reg-pub-'));
@@ -1071,47 +1131,232 @@ describe('readEd25519PublicKey', () => {
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   });
+  const spki = { format: 'pem', type: 'spki' } as const;
+  const pkcs8 = { format: 'pem', type: 'pkcs8' } as const;
 
-  it('valid ed25519 spki PEM → returns the PEM string', () => {
-    const { publicKey } = generateKeyPairSync('ed25519', {
-      publicKeyEncoding: { format: 'pem', type: 'spki' },
-      privateKeyEncoding: { format: 'pem', type: 'pkcs8' }
+  it('ed25519 and ml-dsa-65 spki PEMs → the PEM and its row algorithm', () => {
+    const ed = generateKeyPairSync('ed25519', {
+      publicKeyEncoding: spki,
+      privateKeyEncoding: pkcs8
     });
+    const ml = mintKeypair('ML-DSA-65');
     const p = join(dir, 'k.pub');
-    writeFileSync(p, publicKey.toString());
-    const pem = readEd25519PublicKey(p);
-    expect(pem).toBe(publicKey.toString());
+    writeFileSync(p, ed.publicKey.toString());
+    expect(readPublicKey(p)).toEqual({ pem: ed.publicKey.toString(), algorithm: 'EdDSA' });
+    writeFileSync(p, ml.publicPem);
+    expect(readPublicKey(p)).toEqual({ pem: ml.publicPem, algorithm: 'ML-DSA-65' });
   });
 
-  it('non-ed25519 key (RSA) → throws', () => {
+  it('RSA is registrable (RS256)', () => {
     const { publicKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
-      publicKeyEncoding: { format: 'pem', type: 'spki' },
-      privateKeyEncoding: { format: 'pem', type: 'pkcs8' }
+      publicKeyEncoding: spki,
+      privateKeyEncoding: pkcs8
     });
     const p = join(dir, 'rsa.pub');
     writeFileSync(p, publicKey.toString());
-    expect(() => readEd25519PublicKey(p)).toThrow(/ed25519/i);
+    expect(readPublicKey(p).algorithm).toBe('RS256');
+  });
+
+  it('a key type outside the table → throws, listing the accepted algorithms', () => {
+    const { publicKey } = generateKeyPairSync('ed448', {
+      publicKeyEncoding: spki,
+      privateKeyEncoding: pkcs8
+    });
+    const p = join(dir, 'ed448.pub');
+    writeFileSync(p, publicKey.toString());
+    expect(() => readPublicKey(p)).toThrow(/ed448.*ML-DSA-65, EdDSA, RS256, ES256/);
   });
 
   it('missing file → throws', () => {
-    expect(() => readEd25519PublicKey(join(dir, 'nope.pub'))).toThrow(/cannot read/);
+    expect(() => readPublicKey(join(dir, 'nope.pub'))).toThrow(/cannot read/);
   });
 
   it('garbage content → throws', () => {
     const p = join(dir, 'junk.pub');
     writeFileSync(p, 'not a pem');
-    expect(() => readEd25519PublicKey(p)).toThrow();
+    expect(() => readPublicKey(p)).toThrow();
   });
 
-  it('private-key PEM (ed25519) → throws (not a public key)', () => {
-    const { privateKey } = generateKeyPairSync('ed25519', {
-      publicKeyEncoding: { format: 'pem', type: 'spki' },
-      privateKeyEncoding: { format: 'pem', type: 'pkcs8' }
-    });
-    const p = join(dir, 'priv.key');
-    writeFileSync(p, privateKey.toString());
-    expect(() => readEd25519PublicKey(p)).toThrow(/not a public-key PEM/);
+  it('private-key PEM → throws (not a public key)', () => {
+    for (const priv of [
+      generateKeyPairSync('ed25519', { publicKeyEncoding: spki, privateKeyEncoding: pkcs8 })
+        .privateKey,
+      mintKeypair('ML-DSA-65').privatePem
+    ]) {
+      const p = join(dir, 'priv.key');
+      writeFileSync(p, priv.toString());
+      expect(() => readPublicKey(p)).toThrow(/not a public-key PEM/);
+    }
+  });
+});
+
+describe('minting ML-DSA-65 by default', () => {
+  it('generateAdminKeypair defaults to ML-DSA-65 and honours ed25519', () => {
+    const ml = generateAdminKeypair({}, false);
+    expect(ml.algorithm).toBe('ML-DSA-65');
+    expect(createPublicKey(ml.publicKeyPem).asymmetricKeyType).toBe('ml-dsa-65');
+    const ed = generateAdminKeypair({}, false, 'EdDSA');
+    expect(ed.algorithm).toBe('EdDSA');
+    expect(createPublicKey(ed.publicKeyPem).asymmetricKeyType).toBe('ed25519');
+  });
+
+  it('--encrypt writes an encrypted ML-DSA key that loads with its passphrase', () => {
+    const r = generateAdminKeypair({ SUBSTRATE_ADMIN_KEY_PASSPHRASE: 'pw-1' }, true);
+    expect(r.encrypted).toBe(true);
+    expect(() => createPrivateKey({ key: r.privateKeyPem })).toThrow();
+    expect(createPrivateKey({ key: r.privateKeyPem, passphrase: 'pw-1' }).asymmetricKeyType).toBe(
+      'ml-dsa-65'
+    );
+  });
+
+  it('mintKeypair names OpenSSL and --algorithm ed25519 when the runtime cannot generate ML-DSA', () => {
+    const unsupported = (() => {
+      throw new TypeError("The argument 'type' must be a supported key type. Received 'ml-dsa-65'");
+    }) as unknown as typeof generateKeyPairSync;
+    expect(() => mintKeypair('ML-DSA-65', unsupported)).toThrow(
+      new RegExp(`${process.versions.openssl.replace(/\./g, '\\.')}.*--algorithm ed25519`)
+    );
+    expect(() => mintKeypair('ML-DSA-65', unsupported)).toThrow(BootstrapError);
+  });
+});
+
+describe('substrate-admin keygen', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'substrate-keygen-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('writes key, pub and kid with modes 600, 644 and 600, and refuses a second run into the same dir', async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const run = () =>
+      main(
+        ['keygen', '--out', dir, '--name', 'holder'],
+        {},
+        (s) => out.push(s),
+        (s) => err.push(s)
+      );
+    expect(await run()).toBe(0);
+    expect(statSync(join(dir, 'holder.key')).mode & 0o777).toBe(0o600);
+    expect(statSync(join(dir, 'holder.pub')).mode & 0o777).toBe(0o644);
+    expect(statSync(join(dir, 'holder.kid')).mode & 0o777).toBe(0o600);
+    const kid = readFileSync(join(dir, 'holder.kid'), 'utf8').trim();
+    expect(kid.length).toBeGreaterThan(0);
+    expect(createPrivateKey(readFileSync(join(dir, 'holder.key'), 'utf8')).asymmetricKeyType).toBe(
+      'ml-dsa-65'
+    );
+    expect(out.join('')).toContain(join(dir, 'holder.pub'));
+    expect(out.join('')).toMatch(/sha256:/);
+
+    const before = readFileSync(join(dir, 'holder.key'), 'utf8');
+    expect(await run()).not.toBe(0);
+    expect(readFileSync(join(dir, 'holder.key'), 'utf8')).toBe(before);
+  });
+
+  it('names the files that exist when a later write fails, and keeps the default name a UUID', async () => {
+    writeFileSync(join(dir, 'half.kid'), 'taken');
+    const err: string[] = [];
+    const code = await main(
+      ['keygen', '--out', dir, '--name', 'half'],
+      {},
+      () => {},
+      (s) => err.push(s)
+    );
+    expect(code).not.toBe(0);
+    expect(err.join('')).toMatch(/half\.key/);
+    const out: string[] = [];
+    expect(
+      await keygenCommand(['keygen', '--out', dir, '--algorithm', 'ed25519'], {}, (s) =>
+        out.push(s)
+      )
+    ).toBe(0);
+    expect(out.join('')).toMatch(/[0-9a-f-]{36}\.pub/);
+  });
+});
+
+describe('substrate-admin rekey', () => {
+  const env: AdminCliEnv = { SUBSTRATE_ADMIN_TOKEN: 'Bearer t' };
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'substrate-rekey-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('sends the public key for the kid and prints the switch instruction', async () => {
+    const { publicPem } = mintKeypair('ML-DSA-65');
+    const pub = join(dir, 'new.pub');
+    writeFileSync(pub, publicPem);
+    const calls: Array<{ url: string; method?: string; body: unknown; auth: string | null }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({
+        url,
+        ...(init.method !== undefined ? { method: init.method } : {}),
+        body: JSON.parse(String(init.body)),
+        auth: new Headers(init.headers).get('authorization')
+      });
+      return new Response(
+        JSON.stringify({
+          kid: 'holder@host',
+          algorithm: 'ML-DSA-65',
+          fingerprint: 'sha256:abcd1234'
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        }
+      );
+    }) as unknown as FetchLike;
+    const out: string[] = [];
+    const code = await rekeyCommand(
+      ['rekey', 'holder@host', '--pubkey', pub, '--url', LOCAL],
+      env,
+      (s) => out.push(s),
+      fetchImpl
+    );
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${LOCAL}/substrate/v1/_system/keys`);
+    expect(calls[0]?.method).toBe('PATCH');
+    expect(calls[0]?.body).toEqual({ kid: 'holder@host', publicKey: publicPem });
+    expect(calls[0]?.auth).toBe('Bearer t');
+    const text = out.join('');
+    expect(text).toContain('holder@host');
+    expect(text).toContain('ML-DSA-65');
+    expect(text).toContain('sha256:abcd1234');
+    expect(text).toContain(
+      "tokens signed with the old key stop working now: point the holder's SUBSTRATE_AGENT_KEY_PATH at the new key and restart its sessions"
+    );
+  });
+
+  it('maps a server refusal to its exit code and message', async () => {
+    const pub = join(dir, 'new.pub');
+    writeFileSync(pub, mintKeypair('ML-DSA-65').publicPem);
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ code: 'key_not_live', message: 'key is revoked' }), {
+        status: 409,
+        headers: { 'content-type': 'application/json' }
+      })) as unknown as FetchLike;
+    const err: string[] = [];
+    await expect(
+      rekeyCommand(
+        ['rekey', 'holder@host', '--pubkey', pub, '--url', LOCAL],
+        env,
+        () => {},
+        fetchImpl
+      )
+    ).rejects.toMatchObject({ exitCode: REKEY_EXIT_CODES.key_not_live });
+    void err;
+  });
+
+  it('usage errors: no kid, no --pubkey', async () => {
+    await expect(rekeyCommand(['rekey', '--pubkey', 'x'], env, () => {})).rejects.toThrow(/kid/);
+    await expect(rekeyCommand(['rekey', 'k'], env, () => {})).rejects.toThrow(/--pubkey/);
   });
 });
 
@@ -1195,6 +1440,22 @@ describe('substrate-admin register', () => {
     expect(rows[0]?.name).toBe('My Key');
     expect(rows[0]?.namespaces).toBe('claude');
     expect(rows[0]?.capabilities).toBe('read');
+  });
+
+  it('register --pubkey accepts an ML-DSA public key and records ML-DSA-65', async () => {
+    const mlPub = join(dir, 'ml.pub');
+    writeFileSync(mlPub, mintKeypair('ML-DSA-65').publicPem);
+    const code = await main(
+      ['register', 'ml-agent@host', '--pubkey', mlPub, '--ns', 'notes', '--direct'],
+      env,
+      (s) => out.push(s),
+      (s) => err.push(s),
+      opener
+    );
+    expect(code).toBe(0);
+    const rows = (await dataset.read(KEY_TYPE, { where: { kid: { eq: 'ml-agent@host' } } })).rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.algorithm).toBe('ML-DSA-65');
   });
 
   it('duplicate LIVE kid → refuse, no second write', async () => {
