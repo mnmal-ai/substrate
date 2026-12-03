@@ -16,6 +16,7 @@ import {
   capabilitiesFor,
   type Grant,
   isActiveAdminKeyRow,
+  POST_QUANTUM_ALGORITHMS,
   SYSTEM_NAMESPACE
 } from '@mnmal-ai/substrate-policy';
 import type { Row } from '@mnmal-ai/substrate-types';
@@ -56,6 +57,7 @@ const CHECK_ADMIN = 'admin-capability';
 const CHECK_FLOOR = 'admin-floor';
 const CHECK_NAMESPACES = 'namespaces';
 const CHECK_DIR = 'key-directory';
+const CHECK_PQ = 'post-quantum';
 const CHECK_STORAGE = 'storage';
 
 /** Every check downstream of a failure, so a skip is never silent. */
@@ -68,6 +70,7 @@ const DOWNSTREAM: Record<string, readonly string[]> = {
     CHECK_FLOOR,
     CHECK_NAMESPACES,
     CHECK_DIR,
+    CHECK_PQ,
     CHECK_STORAGE
   ],
   [CHECK_CREDENTIAL]: [
@@ -76,11 +79,12 @@ const DOWNSTREAM: Record<string, readonly string[]> = {
     CHECK_FLOOR,
     CHECK_NAMESPACES,
     CHECK_DIR,
+    CHECK_PQ,
     CHECK_STORAGE
   ],
-  [CHECK_IDENTITY]: [CHECK_ADMIN, CHECK_FLOOR, CHECK_DIR, CHECK_STORAGE],
-  [CHECK_ADMIN]: [CHECK_FLOOR, CHECK_DIR, CHECK_STORAGE],
-  [CHECK_FLOOR]: [CHECK_DIR]
+  [CHECK_IDENTITY]: [CHECK_ADMIN, CHECK_FLOOR, CHECK_DIR, CHECK_PQ, CHECK_STORAGE],
+  [CHECK_ADMIN]: [CHECK_FLOOR, CHECK_DIR, CHECK_PQ, CHECK_STORAGE],
+  [CHECK_FLOOR]: [CHECK_DIR, CHECK_PQ]
 };
 
 class Checks {
@@ -174,7 +178,13 @@ async function listLiveKeys(
         body: JSON.stringify({
           [frameKey]: {
             params,
-            fields: { kid: true, namespaces: true, capabilities: true, revokedAt: true }
+            fields: {
+              kid: true,
+              namespaces: true,
+              capabilities: true,
+              algorithm: true,
+              revokedAt: true
+            }
           }
         })
       });
@@ -350,6 +360,55 @@ export interface DiagnoseOpts {
   readonly fetch?: FetchLike;
 }
 
+/** Reports how far the key set has moved to post-quantum. `no` only when a key can no longer
+ *  authenticate (outside the accepted list, or a file key skipped); keys that are merely not
+ *  post-quantum yet are `ok`, so a migration in progress never fails the run. */
+function postQuantumCheck(
+  checks: Checks,
+  keys: readonly Row[],
+  auth: { algorithms?: unknown; skippedFileKeys?: unknown } | undefined,
+  configStatus: number | undefined
+): void {
+  const accepted = Array.isArray(auth?.algorithms) ? auth.algorithms.map(String) : undefined;
+  const skipped = Array.isArray(auth?.skippedFileKeys) ? auth.skippedFileKeys : [];
+  const algOf = (row: Row): string => String(row.algorithm ?? 'EdDSA');
+  const locked = accepted === undefined ? [] : keys.filter((k) => !accepted.includes(algOf(k)));
+  const notPq = keys.filter((k) => !(POST_QUANTUM_ALGORITHMS as ReadonlySet<string>).has(algOf(k)));
+  const names = (rows: readonly Row[]): string => rows.map((k) => String(k.kid)).join(', ');
+  const skippedNames = skipped
+    .map((k) => String((k as { kid?: string }).kid ?? `#${(k as { index?: number }).index}`))
+    .join(', ');
+  const note =
+    accepted !== undefined
+      ? ''
+      : configStatus === 403
+        ? '; accepted algorithms unknown: GET /config needs *:admin'
+        : '; accepted algorithms unknown: GET /config gave no auth section';
+  if (locked.length > 0 || skipped.length > 0) {
+    const bad = [names(locked), skippedNames].filter((n) => n !== '').join(', ');
+    checks.no(
+      CHECK_PQ,
+      [
+        locked.length > 0
+          ? `${locked.length} live keys outside the accepted algorithms (${accepted?.join(', ')}): ${names(locked)}`
+          : '',
+        skipped.length > 0 ? `${skipped.length} file keys skipped: ${skippedNames}` : ''
+      ]
+        .filter((p) => p !== '')
+        .join('; ') + note,
+      `rekey or revoke ${bad}`
+    );
+  } else if (notPq.length === 0 && skipped.length === 0) {
+    checks.ok(CHECK_PQ, `all ${keys.length} live keys are ML-DSA-65${note}`);
+  } else {
+    checks.ok(
+      CHECK_PQ,
+      `${notPq.length} of ${keys.length} live keys are not post-quantum: ${names(notPq)}; ` +
+        `generate an ML-DSA-65 key on each holder's host, then substrate-admin rekey <kid> --pubkey <file>${note}`
+    );
+  }
+}
+
 /** Every check `diagnose` can emit, in dependency order: what a caller marks NOT ASKED when it
  *  cannot run diagnose at all (the CLI's direct-to-postgres target). */
 export const DIAGNOSE_CHECKS: readonly string[] = [
@@ -361,6 +420,7 @@ export const DIAGNOSE_CHECKS: readonly string[] = [
   CHECK_FLOOR,
   CHECK_NAMESPACES,
   CHECK_DIR,
+  CHECK_PQ,
   CHECK_STORAGE
 ];
 
@@ -518,7 +578,7 @@ export async function diagnose(opts: DiagnoseOpts): Promise<DiagnoseResult> {
   checks.ok(CHECK_IDENTITY, `the server resolved this credential as ${String(identity.id)}`);
   identityId = String(identity.id);
   if (opts.expectAdmin === false) {
-    for (const name of [CHECK_ADMIN, CHECK_FLOOR, CHECK_DIR, CHECK_STORAGE]) {
+    for (const name of [CHECK_ADMIN, CHECK_FLOOR, CHECK_DIR, CHECK_PQ, CHECK_STORAGE]) {
       checks.skip(name, 'not asked — this identity was not expected to be an admin');
     }
     return done();
@@ -615,62 +675,71 @@ export async function diagnose(opts: DiagnoseOpts): Promise<DiagnoseResult> {
           'possible — either can be rotated out while the other administers.'
   );
 
-  const directory = await listDirectoryIdentities(baseUrl, authorization, fetchImpl);
-  if ('error' in directory) {
-    checks.no(
-      CHECK_DIR,
-      `could not read cortext/AgentIdentity: ${directory.error}`,
-      'The identity is admin, so this is a route or store problem rather than a ' +
-        'permission one — read `journalctl -u substrate-binary`.'
+  const directoryCheck = async (): Promise<void> => {
+    const directory = await listDirectoryIdentities(baseUrl, authorization, fetchImpl);
+    if ('error' in directory) {
+      checks.no(
+        CHECK_DIR,
+        `could not read cortext/AgentIdentity: ${directory.error}`,
+        'The identity is admin, so this is a route or store problem rather than a ' +
+          'permission one — read `journalctl -u substrate-binary`.'
+      );
+      return;
+    }
+    if ('absent' in directory) {
+      checks.skip(
+        CHECK_DIR,
+        'not asked — the directory frame never came back. This credential cannot read ' +
+          `cortext/AgentIdentity (${directory.absent}), so there is no directory to ` +
+          'reconcile against, and an empty one would read as "every live key is ' +
+          'orphaned". Re-run with an identity granted read on cortext to get this check.'
+      );
+      return;
+    }
+    const { retiredWithLiveKey, liveKeyWithoutRow, agentKids } = reconcileIdentities(
+      floor.rows,
+      directory.rows,
+      adminCapability
     );
-    return done();
-  }
-  if ('absent' in directory) {
-    checks.skip(
+    facts = { ...facts, retiredWithLiveKey, liveKeyWithoutRow, agentKids };
+    if (retiredWithLiveKey.length > 0) {
+      const kids = retiredWithLiveKey.join(', ');
+      checks.no(
+        CHECK_DIR,
+        `decommissioned ${retiredWithLiveKey.length === 1 ? 'agent' : 'agents'} with a LIVE signing ` +
+          `credential: ${kids}. The directory says retired; the key ` +
+          'table still verifies — and the table is what the server checks.',
+        `Revoke ${retiredWithLiveKey.length === 1 ? 'it' : 'them'} if the decommission stands ` +
+          `(\`substrate-admin revoke ${kids}\`), or re-activate the directory row if it does not.`
+      );
+      return;
+    }
+    if (liveKeyWithoutRow.length > 0) {
+      const kids = liveKeyWithoutRow.join(', ');
+      checks.no(
+        CHECK_DIR,
+        `live ${liveKeyWithoutRow.length === 1 ? 'credential' : 'credentials'} with no directory ` +
+          `row: ${kids}. Nothing references these identities, so no ` +
+          'other surface will ever surface them (admin-capable keys are exempt — the ' +
+          'bootstrap root of trust has no row by design).',
+        'If the identity is real, register its directory row; if it is unattended ' +
+          `machinery nobody owns, revoke the key (\`substrate-admin revoke ${kids}\`).`
+      );
+      return;
+    }
+    checks.ok(
       CHECK_DIR,
-      'not asked — the directory frame never came back. This credential cannot read ' +
-        `cortext/AgentIdentity (${directory.absent}), so there is no directory to ` +
-        'reconcile against, and an empty one would read as "every live key is ' +
-        'orphaned". Re-run with an identity granted read on cortext to get this check.'
+      `credential table and directory agree: ${floor.rows.length} live keys, ` +
+        `${directory.rows.length} directory rows, no retired row holding a live key and no ` +
+        'live key without a row (admin roots exempt by capability, not by name).'
     );
-    return done();
-  }
-  const { retiredWithLiveKey, liveKeyWithoutRow, agentKids } = reconcileIdentities(
-    floor.rows,
-    directory.rows,
-    adminCapability
-  );
-  facts = { ...facts, retiredWithLiveKey, liveKeyWithoutRow, agentKids };
-  if (retiredWithLiveKey.length > 0) {
-    const kids = retiredWithLiveKey.join(', ');
-    checks.no(
-      CHECK_DIR,
-      `decommissioned ${retiredWithLiveKey.length === 1 ? 'agent' : 'agents'} with a LIVE signing ` +
-        `credential: ${kids}. The directory says retired; the key ` +
-        'table still verifies — and the table is what the server checks.',
-      `Revoke ${retiredWithLiveKey.length === 1 ? 'it' : 'them'} if the decommission stands ` +
-        `(\`substrate-admin revoke ${kids}\`), or re-activate the directory row if it does not.`
-    );
-    return done();
-  }
-  if (liveKeyWithoutRow.length > 0) {
-    const kids = liveKeyWithoutRow.join(', ');
-    checks.no(
-      CHECK_DIR,
-      `live ${liveKeyWithoutRow.length === 1 ? 'credential' : 'credentials'} with no directory ` +
-        `row: ${kids}. Nothing references these identities, so no ` +
-        'other surface will ever surface them (admin-capable keys are exempt — the ' +
-        'bootstrap root of trust has no row by design).',
-      'If the identity is real, register its directory row; if it is unattended ' +
-        `machinery nobody owns, revoke the key (\`substrate-admin revoke ${kids}\`).`
-    );
-    return done();
-  }
-  checks.ok(
-    CHECK_DIR,
-    `credential table and directory agree: ${floor.rows.length} live keys, ` +
-      `${directory.rows.length} directory rows, no retired row holding a live key and no ` +
-      'live key without a row (admin roots exempt by capability, not by name).'
-  );
+  };
+  await directoryCheck();
+
+  const configAuth =
+    'error' in config || config.status !== 200
+      ? undefined
+      : (config.body.auth as { algorithms?: unknown; skippedFileKeys?: unknown } | undefined);
+  postQuantumCheck(checks, floor.rows, configAuth, 'error' in config ? undefined : config.status);
   return done();
 }
