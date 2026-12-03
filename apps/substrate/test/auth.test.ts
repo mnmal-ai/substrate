@@ -4,7 +4,7 @@
  * none`, unknown kid, malformed, missing bearer prefix).
  */
 
-import { generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { generateKeyPairSync, type KeyObject, sign } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,9 +17,12 @@ import {
   signHs256,
   verifyBearerToken
 } from '@mnmal-ai/substrate-compose';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ── Shared helper ──────────────────────────────────────────────
+const edPem = (): string =>
+  generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
 function writeRegistry(entries: unknown): string {
   const dir = mkdtempSync(join(tmpdir(), 'substrate-auth-'));
   const p = join(dir, 'keys.json');
@@ -419,8 +422,8 @@ describe('auth.verifyBearerToken — ns claim back-compat', () => {
 describe('auth.parseAuthConfig kind', () => {
   it('parses kind:agent on a file key (default user)', () => {
     const p = writeRegistry([
-      { kid: 'agent-1', alg: 'EdDSA', publicKey: 'pk', kind: 'agent' },
-      { kid: 'user-1', alg: 'EdDSA', publicKey: 'pk2' }
+      { kid: 'agent-1', alg: 'EdDSA', publicKey: edPem(), kind: 'agent' },
+      { kid: 'user-1', alg: 'EdDSA', publicKey: edPem() }
     ]);
     const cfg = parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: p } as NodeJS.ProcessEnv);
     expect(cfg?.keys[0]?.kind).toBe('agent');
@@ -428,7 +431,7 @@ describe('auth.parseAuthConfig kind', () => {
   });
 
   it('rejects an unknown kind value', () => {
-    const p = writeRegistry([{ alg: 'EdDSA', publicKey: 'pk', kind: 'robot' }]);
+    const p = writeRegistry([{ alg: 'EdDSA', publicKey: edPem(), kind: 'robot' }]);
     expect(() => parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: p } as NodeJS.ProcessEnv)).toThrow(
       /kind/
     );
@@ -475,7 +478,7 @@ describe('auth.verifyBearerToken — file key kind attribution', () => {
 
 describe('auth.parseAuthConfig mode', () => {
   it('defaults mode to required and accepts attribute', () => {
-    const p = writeRegistry([{ alg: 'EdDSA', publicKey: 'pk' }]);
+    const p = writeRegistry([{ alg: 'EdDSA', publicKey: edPem() }]);
     expect(parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: p } as NodeJS.ProcessEnv)?.mode).toBe(
       'required'
     );
@@ -488,7 +491,7 @@ describe('auth.parseAuthConfig mode', () => {
   });
 
   it('rejects an unknown SUBSTRATE_AUTH_MODE', () => {
-    const p = writeRegistry([{ alg: 'EdDSA', publicKey: 'pk' }]);
+    const p = writeRegistry([{ alg: 'EdDSA', publicKey: edPem() }]);
     expect(() =>
       parseAuthConfig({
         SUBSTRATE_AUTH_KEY_REGISTRY: p,
@@ -535,5 +538,82 @@ describe('auth.parseAuthConfig — enabling auth', () => {
     expect(cfg?.mode).toBe('required');
     expect(cfg?.keys).toHaveLength(1);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('auth — the alg is bound to the key type', () => {
+  const b64 = (v: Buffer | object): string =>
+    (Buffer.isBuffer(v) ? v : Buffer.from(JSON.stringify(v))).toString('base64url');
+  const pemOf = (k: KeyObject): string => k.export({ type: 'spki', format: 'pem' }).toString();
+
+  /** Signs with `signer` while labelling the token `alg`. */
+  function mint(alg: string, signer: KeyObject, kid: string): string {
+    const input = `${b64({ alg, typ: 'JWT', kid })}.${b64({ sub: 'a', ns: ['claude'], exp: Math.floor(Date.now() / 1000) + 60 })}`;
+    return `${input}.${b64(sign(null, Buffer.from(input), signer))}`;
+  }
+
+  function rowRegistry(algorithm: string, publicKey: string, kid: string): AuthConfig {
+    const record = {
+      kid,
+      algorithm,
+      publicKey,
+      namespaces: ['claude'],
+      capabilities: ['read'],
+      revokedAt: null
+    };
+    return {
+      keys: [],
+      keyRegistry: {
+        lookup: (k: string) => (k === kid ? record : null)
+      } as unknown as AuthConfig['keyRegistry']
+    };
+  }
+
+  it('verifies an ML-DSA-65 token against a file-registry key', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+    const cfg: AuthConfig = {
+      keys: [{ kid: 'm1', alg: 'ML-DSA-65', publicKey: pemOf(publicKey) }]
+    };
+    expect(await verifyBearerToken(mint('ML-DSA-65', privateKey, 'm1'), cfg)).not.toBeNull();
+  });
+
+  it('verifies an ML-DSA-65 token against a dataset-registry row', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+    const cfg = rowRegistry('ML-DSA-65', pemOf(publicKey), 'm2');
+    expect(await verifyBearerToken(mint('ML-DSA-65', privateKey, 'm2'), cfg)).not.toBeNull();
+  });
+
+  it('refuses a file-registry entry whose PEM is not its alg', () => {
+    const { publicKey } = generateKeyPairSync('ml-dsa-65');
+    const path = writeRegistry([{ kid: 'x', alg: 'EdDSA', publicKey: pemOf(publicKey) }]);
+    expect(() => parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: path })).toThrow(AuthConfigError);
+    expect(() => parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: path })).toThrow(
+      /entry 0 .*EdDSA.*ml-dsa-65/
+    );
+  });
+
+  it('does not verify a dataset row whose PEM is not its alg', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+    const cfg = rowRegistry('EdDSA', pemOf(publicKey), 'm3');
+    expect(await verifyBearerToken(mint('EdDSA', privateKey, 'm3'), cfg)).toBeNull();
+  });
+
+  it('logs an alg mismatch once per kid and pair', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+    const cfg = rowRegistry('ML-DSA-65', pemOf(publicKey), 'm4');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const token = mint('EdDSA', privateKey, 'm4');
+      expect(await verifyBearerToken(token, cfg)).toBeNull();
+      const warnings = (): Array<unknown> =>
+        stderr.mock.calls.filter(([l]) => String(l).includes('m4'));
+      expect(warnings()).toHaveLength(1);
+      expect(String(warnings()[0])).toMatch(/EdDSA/);
+      expect(String(warnings()[0])).toMatch(/ML-DSA-65/);
+      await verifyBearerToken(token, cfg);
+      expect(warnings()).toHaveLength(1);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 });

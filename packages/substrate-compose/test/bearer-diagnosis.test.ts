@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { KeyRecord, KeyRegistry } from '../src/_system/registry.js';
 import {
@@ -177,5 +177,16 @@ describe('a registry key whose stored grant does not parse', () => {
     } finally {
       stderr.mockRestore();
     }
+  });
+});
+
+describe('an ML-DSA-44 token', () => {
+  it('is unsupported_alg', () => {
+    const { privateKey } = generateKeyPairSync('ml-dsa-44');
+    const b64 = (v: Buffer | object): string =>
+      (Buffer.isBuffer(v) ? v : Buffer.from(JSON.stringify(v))).toString('base64url');
+    const input = `${b64({ alg: 'ML-DSA-44', typ: 'JWT', kid: KID })}.${b64({ sub: 'a' })}`;
+    const jwt = `${input}.${b64(sign(null, Buffer.from(input), privateKey))}`;
+    expect(diagnoseBearerToken(jwt, { keys: [] })).toBe('unsupported_alg');
   });
 });

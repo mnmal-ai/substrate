@@ -25,9 +25,7 @@ import {
   createHmac,
   createPrivateKey,
   createPublicKey,
-  createVerify,
   sign as cryptoSign,
-  verify as cryptoVerify,
   type KeyObject,
   timingSafeEqual
 } from 'node:crypto';
@@ -36,17 +34,23 @@ import {
   expandFlat,
   type Grant,
   intersectGrants,
-  parseGrantEntries
+  isKeyRowAlgorithm,
+  JWT_ALGORITHMS,
+  type JwtAlgorithm,
+  type KeyRowAlgorithm,
+  keyMatchesAlgorithm,
+  parseGrantEntries,
+  verifyJws
 } from '@mnmal-ai/substrate-policy';
 import type { Identity } from '@mnmal-ai/substrate-types';
 import type { IdentityDirectoryConfig, KeyRecord, KeyRegistry } from './_system/index.js';
 
-export type JwtAlg = 'RS256' | 'ES256' | 'HS256' | 'EdDSA';
+export type JwtAlg = JwtAlgorithm;
 
 export interface AuthKey {
   kid?: string;
   alg: JwtAlg;
-  /** PEM for RS256/ES256/EdDSA, HMAC secret (utf8) for HS256. */
+  /** PEM for the asymmetric algs, HMAC secret (utf8) for HS256. */
   publicKey: string;
   /** Provenance: 'agent' attributes writes as kind:'agent'; default 'user'. */
   kind?: 'user' | 'agent';
@@ -107,7 +111,7 @@ export interface AuthConfig {
   identityDirectory?: IdentityDirectoryConfig;
 }
 
-const SUPPORTED_ALGS: ReadonlySet<JwtAlg> = new Set<JwtAlg>(['RS256', 'ES256', 'HS256', 'EdDSA']);
+const SUPPORTED_ALGS: ReadonlySet<string> = new Set<string>(JWT_ALGORITHMS);
 
 /**
  * Two hours: twice the lifetime `substrate-policy`'s agent-token minter issues,
@@ -302,7 +306,7 @@ function normaliseKey(registry: string, index: number, entry: unknown): AuthKey 
   }
   const obj = entry as Record<string, unknown>;
   const alg = obj.alg;
-  if (typeof alg !== 'string' || !SUPPORTED_ALGS.has(alg as JwtAlg)) {
+  if (typeof alg !== 'string' || !SUPPORTED_ALGS.has(alg)) {
     throw new AuthConfigError(
       `SUBSTRATE_AUTH_KEY_REGISTRY: '${registry}' entry ${index} has unsupported alg '${String(alg)}'`
     );
@@ -317,6 +321,19 @@ function normaliseKey(registry: string, index: number, entry: unknown): AuthKey 
     throw new AuthConfigError(
       `SUBSTRATE_AUTH_KEY_REGISTRY: '${registry}' entry ${index} has an HS256 secret shorter than ${MIN_HS256_SECRET_BYTES} bytes`
     );
+  }
+  if (alg !== 'HS256') {
+    let parsed: KeyObject | null = null;
+    try {
+      parsed = createPublicKey(publicKey);
+    } catch {
+      // reported below
+    }
+    if (parsed === null || !keyMatchesAlgorithm(alg as KeyRowAlgorithm, parsed)) {
+      throw new AuthConfigError(
+        `SUBSTRATE_AUTH_KEY_REGISTRY: '${registry}' entry ${index} has alg '${alg}' but its publicKey is ${parsed === null ? 'not a readable public key PEM' : `a ${parsed.asymmetricKeyType ?? parsed.type} key`}`
+      );
+    }
   }
   const kid = obj.kid;
   const out: AuthKey = { alg: alg as JwtAlg, publicKey, kind: 'user' };
@@ -428,9 +445,12 @@ function selectCandidates(cfg: AuthConfig, header: JwtHeader): Array<Candidate> 
     cfg.keyRegistry !== undefined &&
     typeof header.kid === 'string' &&
     header.kid.length > 0 &&
-    (header.alg === 'EdDSA' || header.alg === 'RS256' || header.alg === 'ES256')
+    isKeyRowAlgorithm(header.alg)
   ) {
     const record = cfg.keyRegistry.lookup(header.kid);
+    if (record !== null && record.algorithm !== header.alg) {
+      warnAlgMismatch(record.kid, header.alg, record.algorithm);
+    }
     const allowedGrant =
       record !== null && record.algorithm === header.alg ? rowGrant(record) : null;
     if (record !== null && allowedGrant !== null) {
@@ -446,6 +466,18 @@ function selectCandidates(cfg: AuthConfig, header: JwtHeader): Array<Candidate> 
   }
 
   return out;
+}
+
+const warnedAlgMismatch = new Set<string>();
+
+/** Bounded: the kid is registered and the token alg is one of the supported five. */
+function warnAlgMismatch(kid: string, tokenAlg: string, rowAlg: string): void {
+  const id = `${kid}\0${tokenAlg}\0${rowAlg}`;
+  if (warnedAlgMismatch.has(id)) return;
+  warnedAlgMismatch.add(id);
+  process.stderr.write(
+    `[substrate] key '${kid}' is registered as ${rowAlg}, but a token naming it claims ${tokenAlg}; the token is refused.\n`
+  );
 }
 
 /** Kids already warned about. Bounded by the key registry: only a registered kid gets here. */
@@ -496,30 +528,8 @@ function publicKeyFor(pem: string): KeyObject | null {
 
 function verifyAsymmetric(key: AuthKey, signingInput: Buffer, signature: Buffer): boolean {
   const pubKey = publicKeyFor(key.publicKey);
-  if (pubKey === null) return false;
-  if (key.alg === 'EdDSA') {
-    // RFC 8037: Ed25519 JWS signatures use `sign(null, msg, key)` — the
-    // digest is fixed by the curve, and `createVerify('sha256')` would
-    // double-hash. The sync one-shot API is the only supported path.
-    try {
-      return cryptoVerify(null, signingInput, pubKey, signature);
-    } catch {
-      return false;
-    }
-  }
-  const algoName = key.alg === 'RS256' ? 'RSA-SHA256' : 'sha256';
-  const verifier = createVerify(algoName);
-  verifier.update(signingInput);
-  try {
-    if (key.alg === 'ES256') {
-      // JWT ES256 signatures are IEEE P1363 r||s (64 bytes). Node's verifier
-      // defaults to DER; force ieee-p1363 to match the JWT contract.
-      return verifier.verify({ key: pubKey, dsaEncoding: 'ieee-p1363' }, signature);
-    }
-    return verifier.verify(pubKey, signature);
-  } catch {
-    return false;
-  }
+  if (pubKey === null || !isKeyRowAlgorithm(key.alg)) return false;
+  return verifyJws(key.alg, pubKey, signingInput, signature);
 }
 
 /**
@@ -570,7 +580,7 @@ export function authenticateBearer(token: string, cfg: AuthConfig): BearerVerdic
   const { header, payload, signingInput, signature } = parsed;
   if (typeof header.alg !== 'string') return reject('unsupported_alg');
   if (header.alg === 'none') return reject('unsupported_alg');
-  if (!SUPPORTED_ALGS.has(header.alg as JwtAlg)) return reject('unsupported_alg');
+  if (!SUPPORTED_ALGS.has(header.alg)) return reject('unsupported_alg');
 
   // Oracle boundary: everything from here touches keys.
   const candidates = selectCandidates(cfg, header);
