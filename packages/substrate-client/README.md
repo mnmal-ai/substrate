@@ -80,7 +80,7 @@ import { makeTokenProvider, SubstrateClient } from '@mnmal-ai/substrate/client';
 const client = new SubstrateClient({
   endpoint: 'https://substrate.example.com:3100',
   getToken: makeTokenProvider({
-    keyPath: process.env.SUBSTRATE_AGENT_KEY_PATH, // Ed25519 private-key PEM
+    keyPath: process.env.SUBSTRATE_AGENT_KEY_PATH, // ML-DSA-65 or Ed25519 private-key PEM; the JWT alg follows the key type
     kid: process.env.SUBSTRATE_AGENT_KEY_ID // key id registered with the server
   })
 });

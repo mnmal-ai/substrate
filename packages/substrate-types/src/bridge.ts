@@ -59,7 +59,7 @@ export interface BridgeClient {
  * shape is safe to hold in config and log-adjacent structures.
  */
 export interface BridgeCredential {
-  /** Path to an Ed25519 private key in PEM form. */
+  /** Path to an ML-DSA-65 or Ed25519 private key in PEM form. */
   keyPath: string;
   /** Registered kid at the remote — the principal this bridge authenticates as. */
   kid: string;
