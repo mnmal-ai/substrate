@@ -139,22 +139,16 @@ interface LoadedKey {
   alg: MintableAlgorithm;
 }
 
-// DER of the ML-DSA-65 object identifier (2.16.840.1.101.3.4.3.18), tag and length included.
-const ML_DSA_65_OID_DER = Buffer.from('0609608648016503040312', 'hex');
-
 /**
- * Wraps a key-load failure. When the file is an ML-DSA-65 key and the runtime's
- * OpenSSL has no decoder for it, the raw "DECODER unsupported" message says
- * nothing about the cause, so the error names the OpenSSL version and the
- * minimum that carries ML-DSA-65. Any other failure is returned unchanged.
+ * Wraps a key-load failure that says the format is unsupported: an ML-DSA-65
+ * key on a runtime whose OpenSSL has no decoder for it fails that way, with a
+ * message that names no cause. Any other failure is returned unchanged.
  */
-export function explainKeyLoadFailure(err: unknown, pem: string, keyPath: string): unknown {
+export function explainKeyLoadFailure(err: unknown, keyPath: string): unknown {
   const message = err instanceof Error ? err.message : String(err);
-  const body = pem.replace(/-----[^-]+-----|\s/g, '');
-  const isMlDsa = Buffer.from(body, 'base64').includes(ML_DSA_65_OID_DER);
-  if (!isMlDsa || !/unsupported/i.test(message)) return err;
+  if (!/unsupported/i.test(message)) return err;
   return new Error(
-    `key ${keyPath} is ML-DSA-65, which this runtime cannot load (OpenSSL ${process.versions.openssl}): ML-DSA-65 needs OpenSSL 3.5+ (a Node build with ML-DSA support)`,
+    `${keyPath}: ${message} (OpenSSL ${process.versions.openssl}; ML-DSA-65 needs OpenSSL 3.5+)`,
     { cause: err }
   );
 }
@@ -170,7 +164,7 @@ function readPrivateKey(keyPath: string, passphrase: string | undefined): Loaded
       ...(passphrase !== undefined ? { passphrase } : {})
     });
   } catch (err) {
-    throw explainKeyLoadFailure(err, pem, keyPath);
+    throw explainKeyLoadFailure(err, keyPath);
   }
   const alg = MINTABLE_ALGORITHMS.find((a) => a === algorithmOfKey(key));
   if (alg === undefined) {
