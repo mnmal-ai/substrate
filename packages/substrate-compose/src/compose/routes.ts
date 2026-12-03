@@ -419,7 +419,10 @@ export async function registerCoreRoutes(args: CoreRoutesArgs): Promise<{
     'POST',
     '/substrate/v1/_system/register',
     registerRoute(substrateDataset, substrateKeyRegistry, rateLimiter, {
-      trustedProxies
+      trustedProxies,
+      ...(auth?.acceptedAlgorithms !== undefined
+        ? { acceptedAlgorithms: auth.acceptedAlgorithms }
+        : {})
     })
   );
   // Identity echo. Not behind `gate`, on purpose: an anonymous caller must get

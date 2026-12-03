@@ -72,7 +72,12 @@ interface Ctx {
   rateLimiter: RateLimiter;
 }
 
-async function mkServer(overrides: { rateLimiter?: RateLimiter } = {}): Promise<Ctx> {
+async function mkServer(
+  overrides: {
+    rateLimiter?: RateLimiter;
+    acceptedAlgorithms?: AuthConfig['acceptedAlgorithms'];
+  } = {}
+): Promise<Ctx> {
   const server = new MemorySubstrateServer();
   const dataset = new MemoryDataset({ namespace: 'default' });
   const substrateDataset = new MemoryDataset({ namespace: SYSTEM_NAMESPACE });
@@ -83,7 +88,12 @@ async function mkServer(overrides: { rateLimiter?: RateLimiter } = {}): Promise<
     server,
     dataset,
     datasets: { [SYSTEM_NAMESPACE]: substrateDataset },
-    auth: authCfg,
+    auth: {
+      ...authCfg,
+      ...(overrides.acceptedAlgorithms !== undefined
+        ? { acceptedAlgorithms: overrides.acceptedAlgorithms }
+        : {})
+    },
     registerRateLimiter: rateLimiter,
     coordinators: [fixturePlugin]
   });
@@ -494,6 +504,28 @@ describe('POST /substrate/v1/_system/register — happy path + validation', () =
     expect(res.status).toBe(201);
     const { rows } = await ctx.substrateDataset.read(KEY_TYPE, {});
     expect(rows.some((r) => r.algorithm === 'ML-DSA-65')).toBe(true);
+  });
+
+  it('refuses an EdDSA key under an ML-DSA-65-only policy and leaves the invite usable', async () => {
+    // HS256 stays accepted: the test's own admin token is signed with the file secret.
+    ctx = await mkServer({ acceptedAlgorithms: new Set(['ML-DSA-65', 'HS256']) });
+    const code = await mintInvite(ctx);
+    const res = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: edPem().publicKeyPem,
+      keyName: 'ed',
+      algorithm: 'EdDSA'
+    });
+    expect(res.status).toBe(422);
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_not_accepted');
+    expect((await ctx.substrateDataset.read(KEY_TYPE, {})).rows).toHaveLength(0);
+    const { publicKey } = generateKeyPairSync('ml-dsa-65');
+    const retry = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      keyName: 'pq'
+    });
+    expect(retry.status).toBe(201);
   });
 
   it('unknown algorithm → 400 unsupported_algorithm', async () => {

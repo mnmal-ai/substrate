@@ -10,6 +10,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import type { JwtAlgorithm } from '@mnmal-ai/substrate-policy';
 import type { Dataset, HttpHandler, SubstrateResponse } from '@mnmal-ai/substrate-types';
 import { extractClientIp, ipCapKey, jsonResponse } from '../../routes/helpers.js';
 import { buildAuditRow } from '../install.js';
@@ -72,7 +73,11 @@ export function registerRoute(
   dataset: Dataset,
   registry: KeyRegistry,
   rateLimiter: RateLimiter,
-  opts: { now?: () => Date; trustedProxies: Set<string> }
+  opts: {
+    now?: () => Date;
+    trustedProxies: Set<string>;
+    acceptedAlgorithms?: ReadonlySet<JwtAlgorithm>;
+  }
 ): HttpHandler {
   const now = opts.now ?? ((): Date => new Date());
   const trustedProxies = opts.trustedProxies;
@@ -103,6 +108,13 @@ export function registerRoute(
     const validated = validateRegisterBody(parsed.value);
     if ('status' in validated) return validated;
     const body = validated;
+    // Refused before the invite is read, so it stays redeemable.
+    if (opts.acceptedAlgorithms !== undefined && !opts.acceptedAlgorithms.has(body.algorithm)) {
+      return jsonResponse(422, {
+        code: 'algorithm_not_accepted',
+        message: `algorithm '${body.algorithm}' is outside this deployment's accepted set (${[...opts.acceptedAlgorithms].join(', ')})`
+      });
+    }
 
     const keyInfo = parsePublicKeyInfo(body.publicKey);
     if (keyInfo === null) {

@@ -81,7 +81,8 @@ const open: Array<Ctx> = [];
 
 async function mkServer(
   identityDirectory?: AuthConfig['identityDirectory'],
-  adminCapability: string = ADMIN_CAP
+  adminCapability: string = ADMIN_CAP,
+  acceptedAlgorithms?: AuthConfig['acceptedAlgorithms']
 ): Promise<Ctx> {
   const server = new MemorySubstrateServer();
   const dataset = new MemoryDataset({ namespace: 'default' });
@@ -89,6 +90,7 @@ async function mkServer(
   const auth: AuthConfig = {
     keys: [{ kid: FILE_KID, alg: 'HS256', publicKey: SECRET }],
     adminCapability,
+    ...(acceptedAlgorithms !== undefined ? { acceptedAlgorithms } : {}),
     ...(identityDirectory !== undefined ? { identityDirectory } : {})
   };
   const composed = await compose({
@@ -759,5 +761,16 @@ describe('POST /substrate/v1/_system/keys — ML-DSA-65', () => {
     const res = await postKeys(ctx, validBody({ algorithm: 'ML-DSA-44' }));
     expect(res.status).toBe(400);
     expect(jsonBody<{ code: string }>(res).code).toBe('unsupported_algorithm');
+  });
+});
+
+describe('POST /substrate/v1/_system/keys — algorithm policy', () => {
+  it('refuses an EdDSA key under an ML-DSA-65-only policy with 422 algorithm_not_accepted', async () => {
+    // HS256 stays accepted: the test's own admin token is signed with the file secret.
+    const ctx = await mkServer(undefined, ADMIN_CAP, new Set(['ML-DSA-65', 'HS256']));
+    const res = await postKeys(ctx, validBody());
+    expect(res.status).toBe(422);
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_not_accepted');
+    expect(await keyRows(ctx, 'agent-one@TestHost')).toHaveLength(0);
   });
 });

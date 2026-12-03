@@ -12,7 +12,8 @@ import {
   grantEntryError,
   isKeyRowAlgorithm,
   KEY_ROW_ALGORITHMS,
-  type KeyRowAlgorithm
+  type KeyRowAlgorithm,
+  keyMatchesAlgorithm
 } from '@mnmal-ai/substrate-policy';
 import type { HttpHandler, SubstrateResponse } from '@mnmal-ai/substrate-types';
 import { jsonResponse, parseJsonBody } from '../../routes/helpers.js';
@@ -57,6 +58,7 @@ export function base64Url(buf: Buffer): string {
 }
 
 export interface AsymmetricKeyInfo {
+  key: KeyObject;
   kind: 'rsa' | 'ec' | 'ed25519' | 'ml-dsa-65';
   namedCurve?: string;
   modulusLength?: number;
@@ -123,7 +125,7 @@ export function parsePublicKeyInfo(pem: string): AsymmetricKeyInfo | null {
   if (key === null) return null;
   const kind = key.asymmetricKeyType as string | undefined;
   if (kind === 'rsa' || kind === 'ec' || kind === 'ed25519' || kind === 'ml-dsa-65') {
-    const info: AsymmetricKeyInfo = { kind };
+    const info: AsymmetricKeyInfo = { key, kind };
     const namedCurve = key.asymmetricKeyDetails?.namedCurve;
     if (namedCurve !== undefined) info.namedCurve = namedCurve;
     const modulusLength = key.asymmetricKeyDetails?.modulusLength;
@@ -134,13 +136,7 @@ export function parsePublicKeyInfo(pem: string): AsymmetricKeyInfo | null {
 }
 
 export function algorithmMatchesKey(alg: RegisterAlgorithm, info: AsymmetricKeyInfo): boolean {
-  const kinds: Record<RegisterAlgorithm, AsymmetricKeyInfo['kind']> = {
-    'ML-DSA-65': 'ml-dsa-65',
-    EdDSA: 'ed25519',
-    RS256: 'rsa',
-    ES256: 'ec'
-  };
-  return info.kind === kinds[alg] && (alg !== 'ES256' || info.namedCurve === 'prime256v1');
+  return keyMatchesAlgorithm(alg, info.key);
 }
 
 /**

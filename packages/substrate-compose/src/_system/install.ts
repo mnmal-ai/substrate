@@ -595,15 +595,17 @@ export async function installSystemNamespace(
         if (args.params?.kid !== undefined) {
           throw new Error('Key.kid is immutable; rotate or re-register instead of changing kid');
         }
-        // Only enforce algorithm if the update touches it or the key — a revoke
-        // (which only sets `revokedAt`) must never fail on the algorithm policy.
-        if (args.params?.algorithm !== undefined || args.params?.publicKey !== undefined) {
-          assertAllowedAlgorithm(args.params, opts.acceptedAlgorithms);
-        }
         assertRevokedAtNotFuture(args.params);
         const params = args.params ?? {};
         const rows = await keysFor(args);
         const target = rows.find((r) => r.id === params.id);
+        // Only enforce algorithm if the update touches it or the key — a revoke
+        // (which only sets `revokedAt`) must never fail on the algorithm policy.
+        // The merged row is checked, so an algorithm-only change is matched
+        // against the stored key.
+        if (params.algorithm !== undefined || params.publicKey !== undefined) {
+          assertAllowedAlgorithm({ ...target, ...params }, opts.acceptedAlgorithms);
+        }
         if (target !== undefined) {
           const next = { ...target, ...params } as Row;
           // Only a grant the caller supplies is checked: a stored grant that no

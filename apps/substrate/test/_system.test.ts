@@ -403,6 +403,24 @@ describe('apps/substrate § _system namespace — admin-gated writes', () => {
       expect(errorCode(await createKey(ctx, 'k-priv', 'EdDSA', pem))).toBe('invalid_public_key');
     });
 
+    it('updateKey refuses an algorithm-only change that no longer matches the stored key', async () => {
+      ctx = await mkServer();
+      const { publicKey } = generateKeyPairSync('ml-dsa-65');
+      await createKey(ctx, 'pq-upd', 'ML-DSA-65', pemOf(publicKey));
+      const res = await runMutate(ctx, adminToken(), {
+        [`${SYSTEM_NAMESPACE}/updateKey`]: {
+          params: { id: 'pq-upd', algorithm: 'EdDSA' },
+          fields: { id: true }
+        }
+      });
+      const err = (jsonBody<PackEnvelope>(res).errors ?? []).find(
+        (e) => e.path?.[0] === `${SYSTEM_NAMESPACE}/updateKey`
+      );
+      expect(err?.code).toBe('algorithm_key_mismatch');
+      const { rows } = await ctx.substrateDataset.read(KEY_TYPE, { id: 'pq-upd' });
+      expect(rows[0]?.algorithm).toBe('ML-DSA-65');
+    });
+
     it('under an ML-DSA-65-only policy EdDSA is refused but a live EdDSA row can be revoked', async () => {
       // HS256 stays accepted: the test's own admin token is signed with the file secret.
       ctx = await mkServer({ acceptedAlgorithms: new Set(['ML-DSA-65', 'HS256']) });
