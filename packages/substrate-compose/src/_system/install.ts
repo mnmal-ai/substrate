@@ -18,12 +18,14 @@
  * check once a frame lands, but the policy copy makes `_system` safe against
  * any future resolver-direct call path.
  *
- * HS256 rejection: `createKey` and `updateKey`
- * fail fast with a `ResolverFrameError('hmac_not_allowed', ...)` when
- * `params.algorithm` is anything other than 'EdDSA' | 'RS256' | 'ES256'. The
- * engine catches this class and surfaces it as an envelope error with
- * `code: 'hmac_not_allowed'` (HTTP 200, `envelope.errors`), rather than the
- * generic `resolver_error` a plain Error would produce. Done in a resolver
+ * Algorithm guard: `createKey` and `updateKey` fail fast with a
+ * `ResolverFrameError` when `params.algorithm` is missing or unknown
+ * (`unsupported_algorithm`), is HS256 (`hmac_not_allowed`), is outside the
+ * deployment's accepted set (`algorithm_not_accepted`), or does not match the
+ * PEM (`algorithm_key_mismatch`); a private-key PEM is `invalid_public_key` and
+ * an RSA key under 2048 bits is `weak_public_key`. The engine surfaces each as
+ * an envelope error with that `code` (HTTP 200, `envelope.errors`), rather than
+ * the generic `resolver_error` a plain Error would produce. Done in a resolver
  * pre-write rather than a policy because the check is value-dependent
  * (algorithm is a param on the frame, not a property of the identity) and
  * the client deserves a dedicated code to branch on.
@@ -62,7 +64,7 @@ import type {
 import { createKeyedMutex } from '@mnmal-ai/substrate-types';
 import type { StoreProfileName } from '../advisor/profiles.js';
 import { type CreateKeyRegistryOptions, createKeyRegistry, type KeyRegistry } from './registry.js';
-import { grantProblem, kidProblem, readPublicKey } from './routes/shared.js';
+import { grantProblem, kidProblem, MIN_RSA_MODULUS_BITS, readPublicKey } from './routes/shared.js';
 import {
   ADVISOR_STATE_FIELDS,
   ADVISOR_STATE_TYPE,
@@ -75,7 +77,6 @@ import {
   INDEX_RECOMMENDATION_TYPE,
   INVITE_FIELDS,
   INVITE_TYPE,
-  KEY_ALGORITHMS,
   KEY_FIELDS,
   KEY_INDEXES,
   KEY_TYPE,
@@ -446,6 +447,14 @@ function assertAllowedAlgorithm(
         { field: 'publicKey' }
       );
     }
+    const bits = key.asymmetricKeyDetails?.modulusLength;
+    if (key.asymmetricKeyType === 'rsa' && (bits ?? 0) < MIN_RSA_MODULUS_BITS) {
+      throw new ResolverFrameError(
+        'weak_public_key',
+        `Key: RSA publicKey is ${bits ?? 'unknown'} bits; at least ${MIN_RSA_MODULUS_BITS} are required`,
+        { field: 'publicKey' }
+      );
+    }
     if (!keyMatchesAlgorithm(algorithm, key)) {
       throw new ResolverFrameError(
         'algorithm_key_mismatch',
@@ -602,6 +611,7 @@ export async function installSystemNamespace(
     const kept = Object.fromEntries(Object.entries(rest).filter(([k]) => !k.startsWith('_')));
     const next: WriteRow = { ...kept, algorithm, publicKey: pem, revokedAt: null };
     assertAdminSurvives(rows, target.id, next as Row);
+    const actorKid = resolveActorKid(ctx);
 
     await base(ctx, { ...args, params: { id: target.id, revokedAt: ctx.now.toISOString() } });
     const ds = args.dataset ?? opts.dataset;
@@ -610,9 +620,16 @@ export async function installSystemNamespace(
       now: ctx.now
     });
     const row = written.rows[0] ?? { ...next, id: written.ids[0] };
+    args.onWrite?.({
+      ns: ds.namespace,
+      type: KEY_TYPE,
+      id: row.id as Row['id'],
+      operation: 'create',
+      row: row as Row
+    });
     const kid = String(target.kid);
     await emitAuditInTx(ctx, args, {
-      actorKid: resolveActorKid(ctx),
+      actorKid,
       kind: 'key_rekeyed',
       targetKid: kid,
       clientIp: ctx.clientIp,

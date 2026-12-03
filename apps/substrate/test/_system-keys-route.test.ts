@@ -871,6 +871,56 @@ describe('PATCH /substrate/v1/_system/keys — re-key in place', () => {
     expect(await keyRows(ctx, KID)).toEqual(before);
   });
 
+  it('refuses an EdDSA key under an ML-DSA-65-only policy with 422 and writes nothing', async () => {
+    const ctx = await mkServer(undefined, ADMIN_CAP, new Set(['ML-DSA-65', 'HS256']));
+    await ctx.substrateDataset.write(KEY_TYPE, [
+      {
+        id: 'seed-1',
+        kid: KID,
+        name: 'agent one',
+        algorithm: 'ML-DSA-65',
+        publicKey: pemOf(ml.publicKey),
+        namespaces: 'default',
+        capabilities: 'read',
+        revokedAt: null
+      }
+    ]);
+    const before = await keyRows(ctx, KID);
+    const res = await patchKeys(ctx, { kid: KID, publicKey: pemOf(ed.publicKey) });
+    expect(res.status, bodyToString(res)).toBe(422);
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_not_accepted');
+    expect(await keyRows(ctx, KID)).toEqual(before);
+  });
+
+  it('refuses a revoked kid with 409 key_not_live', async () => {
+    const ctx = await registered();
+    expect((await patchKeys(ctx, { kid: KID, revoke: true })).status).toBe(200);
+    const res = await patchKeys(ctx, { kid: KID, publicKey: pemOf(ml.publicKey) });
+    expect(res.status, bodyToString(res)).toBe(409);
+    expect(jsonBody<{ code: string }>(res).code).toBe('key_not_live');
+    expect(await keyRows(ctx, KID)).toHaveLength(1);
+  });
+
+  it('refuses an unknown kid with 404 unknown_kid', async () => {
+    const ctx = await registered();
+    const res = await patchKeys(ctx, { kid: 'nobody@TestHost', publicKey: pemOf(ml.publicKey) });
+    expect(res.status).toBe(404);
+    expect(jsonBody<{ code: string }>(res).code).toBe('unknown_kid');
+  });
+
+  it('refuses a declared algorithm that does not match the PEM with 400 algorithm_key_mismatch', async () => {
+    const ctx = await registered();
+    const before = await keyRows(ctx, KID);
+    const res = await patchKeys(ctx, {
+      kid: KID,
+      publicKey: pemOf(ed.publicKey),
+      algorithm: 'ML-DSA-65'
+    });
+    expect(res.status, bodyToString(res)).toBe(400);
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_key_mismatch');
+    expect(await keyRows(ctx, KID)).toEqual(before);
+  });
+
   it('refuses publicKey combined with revoke as rekey_exclusive', async () => {
     const ctx = await registered();
     const res = await patchKeys(ctx, { kid: KID, publicKey: pemOf(ml.publicKey), revoke: true });

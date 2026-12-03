@@ -688,6 +688,13 @@ describe('auth — SUBSTRATE_AUTH_ALGORITHMS', () => {
     expect(() => parseAuthConfig(env(' , '))).toThrow(AuthConfigError);
   });
 
+  it('refuses an unknown name even when auth is off', () => {
+    expect(() => parseAuthConfig({ SUBSTRATE_AUTH_ALGORITHMS: 'ML-DSA-65,bogus' })).toThrow(
+      AuthConfigError
+    );
+    expect(parseAuthConfig({ SUBSTRATE_AUTH_ALGORITHMS: 'ML-DSA-65' })).toBeNull();
+  });
+
   it('skips, never loads, a file key outside the policy', () => {
     const cfg = parseAuthConfig({
       SUBSTRATE_AUTH_KEY_REGISTRY: writeRegistry(entries),

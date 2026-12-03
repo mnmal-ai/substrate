@@ -138,6 +138,9 @@ export function parseAuthConfig(env: NodeJS.ProcessEnv): AuthConfig | null {
   const hasRegistry = registry !== undefined && registry !== '';
   const hasMode = modeRaw !== undefined && modeRaw !== '';
 
+  // Parsed before auth is known to be on, so a typo fails boot either way.
+  const accepted = parseAuthAlgorithms(env.SUBSTRATE_AUTH_ALGORITHMS);
+
   // Auth is on if EITHER variable is set. A union, never an intersection:
   // `SUBSTRATE_AUTH_KEY_REGISTRY` alone is how every existing deployment enables
   // auth, so narrowing this could only ever turn auth OFF for someone who has
@@ -166,7 +169,7 @@ export function parseAuthConfig(env: NodeJS.ProcessEnv): AuthConfig | null {
     applyLeeway(dbOnly, env.SUBSTRATE_JWT_LEEWAY_SECONDS);
     applyMaxLifetime(dbOnly, env.SUBSTRATE_JWT_MAX_TTL_SECONDS);
     applyIdentityDirectory(dbOnly, env.SUBSTRATE_AGENT_DIRECTORY_TYPE);
-    applyAlgorithms(dbOnly, env.SUBSTRATE_AUTH_ALGORITHMS);
+    if (accepted !== undefined) dbOnly.acceptedAlgorithms = accepted;
     return dbOnly;
   }
 
@@ -195,7 +198,6 @@ export function parseAuthConfig(env: NodeJS.ProcessEnv): AuthConfig | null {
       `SUBSTRATE_AUTH_KEY_REGISTRY: '${registry}' must contain a non-empty JSON array of key descriptors`
     );
   }
-  const accepted = parseAuthAlgorithms(env.SUBSTRATE_AUTH_ALGORITHMS);
   const keys: Array<AuthKey> = [];
   const skipped: Array<{ index: number; kid?: string; alg: JwtAlgorithm }> = [];
   for (const [i, entry] of parsed.entries()) {
@@ -246,11 +248,6 @@ export function parseAuthAlgorithms(
     out.add(n);
   }
   return out;
-}
-
-function applyAlgorithms(cfg: AuthConfig, raw: string | undefined): void {
-  const accepted = parseAuthAlgorithms(raw);
-  if (accepted !== undefined) cfg.acceptedAlgorithms = accepted;
 }
 
 /** True for a postgres `SUBSTRATE_DATABASE_URL`, which is what makes the DB key registry available. */

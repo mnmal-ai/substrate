@@ -30,7 +30,7 @@ export const KEY_FIELDS: Record<string, FieldDef> = {
   kid: field.string(),
   // `name` is human-readable; not the lookup key.
   name: field.string(),
-  // Only asymmetric algs in the dataset. 'EdDSA' | 'RS256' | 'ES256'.
+  // Only asymmetric algs in the dataset: 'ML-DSA-65' | 'EdDSA' | 'RS256' | 'ES256'.
   algorithm: field.string(),
   // PEM blob — multi-line, never filtered. indexed:false avoids pg btree bloat.
   publicKey: field.string({ indexed: false }),

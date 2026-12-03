@@ -90,3 +90,15 @@ export function knobsBanner(knobs: ConfigReport): string {
   });
   return ['knobs (effective value, source):', ...lines, ''].join('\n');
 }
+
+/**
+ * One line naming every file-registry key the algorithm policy skipped, by
+ * kid (or `#<index>` when it has none) and algorithm. Empty when none were.
+ */
+export function skippedFileKeysBanner(
+  skipped: ReadonlyArray<{ index: number; kid?: string; alg: string }> | undefined
+): string {
+  if (skipped === undefined || skipped.length === 0) return '';
+  const names = skipped.map((s) => `${s.kid ?? `#${s.index}`} (${s.alg})`).join(', ');
+  return `auth: skipped ${skipped.length} file key(s) outside SUBSTRATE_AUTH_ALGORITHMS: ${names}\n`;
+}

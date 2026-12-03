@@ -122,7 +122,7 @@ export function registerRoute(
     }
     if (!algorithmMatchesKey(body.algorithm, keyInfo)) {
       return badRequest(
-        'key_algorithm_mismatch',
+        'algorithm_key_mismatch',
         `publicKey type '${keyInfo.kind}${keyInfo.namedCurve ? `:${keyInfo.namedCurve}` : ''}' does not match declared algorithm '${body.algorithm}'`
       );
     }

@@ -478,7 +478,7 @@ describe('POST /substrate/v1/_system/register — happy path + validation', () =
     expect(jsonBody<{ code: string }>(res).code).toBe('invite_expired');
   });
 
-  it('algorithm mismatches PEM type → 400 key_algorithm_mismatch', async () => {
+  it('algorithm mismatches PEM type → 400 algorithm_key_mismatch', async () => {
     ctx = await mkServer();
     const code = await mintInvite(ctx);
     const rsaPublicKeyPem = rsaPem();
@@ -489,7 +489,7 @@ describe('POST /substrate/v1/_system/register — happy path + validation', () =
       algorithm: 'EdDSA'
     });
     expect(res.status).toBe(400);
-    expect(jsonBody<{ code: string }>(res).code).toBe('key_algorithm_mismatch');
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_key_mismatch');
   });
 
   it('ML-DSA-65 PEM with no algorithm registers ML-DSA-65', async () => {

@@ -10,6 +10,7 @@ ML-DSA-65 (FIPS 204, post-quantum) agent keys beside Ed25519. A server older tha
 
 - **ML-DSA-65 signing keys.** Tokens are verified with `node:crypto`, and the JWT `alg` follows the key type. An ML-DSA-65 token is about 4.5 KB.
 - **`SUBSTRATE_AUTH_ALGORITHMS`.** A comma list of accepted algorithms. Unset accepts all. An unknown or empty value refuses boot. File-registry keys outside it are skipped and counted on `/health` as `auth.skippedFileKeys`. A token outside it gets 401 `algorithm_not_accepted`.
+- **The boot report names each file key the policy skipped**, by kid (or `#<index>`) and algorithm.
 - **`/config` reports `auth.algorithms`, `auth.skippedFileKeys` and `auth.fileKeys`.**
 - **Re-key in place.** `PATCH /substrate/v1/_system/keys {kid, publicKey}`, `_system/updateKey` with `publicKey`, and the client's `admin.rekey()`. The kid never changes.
 - **`substrate-admin keygen` and `rekey`**, and `--algorithm` on `bootstrap`, `onboard`, `rotate` and `federate join`.
@@ -23,6 +24,10 @@ ML-DSA-65 (FIPS 204, post-quantum) agent keys beside Ed25519. A server older tha
 - **Every `alg` is bound to its key type** (`ML-DSA-65` to `ml-dsa-65`, `EdDSA` to `ed25519`, `RS256` to `rsa`, `ES256` to `ec` on `prime256v1`). A token whose header `alg` does not match its key is refused, with no reason on the 401.
 - **Operator note: boot refuses an unreadable file-registry PEM, or one whose key type does not match its `alg`.** Before, such a key loaded and failed only at verify.
 - **API-visible: the `_system` keys route's refusal `invalid_algorithm` is now `unsupported_algorithm`.** New refusals: `algorithm_key_mismatch` 400, `algorithm_not_accepted` 422, `hmac_not_allowed` 400, `key_not_live` 409, `rekey_exclusive` 400 and `invalid_public_key` 400. The 401 bearer reason `algorithm_not_accepted` is new.
+- **API-visible: `_system/createKey` and `_system/updateKey` answer `unsupported_algorithm` for an unknown algorithm** (was `hmac_not_allowed`, which is now HS256 only). The register route's `key_algorithm_mismatch` is now `algorithm_key_mismatch`, and an RSA key under 2048 bits is refused `weak_public_key` on the mutate surface as well as the routes.
+- **API-visible: `updateKey {id, publicKey}` is a re-key.** It returns a row with a DIFFERENT id (the kid is unchanged), refuses any other field with `rekey_exclusive`, and records a new audit kind, `key_rekeyed`.
+- **`substrate-admin rotate` no longer exits 5 on a non-EdDSA row.**
+- **`federate join` defaults to ML-DSA-65.** Joining a peer older than this release needs `--algorithm ed25519`.
 
 ### Fixed
 

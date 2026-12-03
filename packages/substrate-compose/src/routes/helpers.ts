@@ -347,6 +347,7 @@ export function refusalStatus(code: string): 400 | 403 | 409 | 422 | 500 {
     case 'hmac_not_allowed':
     case 'algorithm_key_mismatch':
     case 'invalid_public_key':
+    case 'weak_public_key':
     case 'rekey_exclusive':
       return 400;
     default:

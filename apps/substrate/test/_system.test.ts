@@ -399,6 +399,14 @@ describe('apps/substrate § _system namespace — admin-gated writes', () => {
       );
     });
 
+    it('createKey refuses a 1024-bit RSA key as weak_public_key', async () => {
+      ctx = await mkServer();
+      const weak = pemOf(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey);
+      expect(errorCode(await createKey(ctx, 'weak-rsa', 'RS256', weak))).toBe('weak_public_key');
+      const { rows } = await ctx.substrateDataset.read(KEY_TYPE, { id: 'weak-rsa' });
+      expect(rows).toHaveLength(0);
+    });
+
     it('createKey refuses a private-key PEM', async () => {
       ctx = await mkServer();
       const { privateKey } = generateKeyPairSync('ed25519');
@@ -539,6 +547,28 @@ describe('apps/substrate § _system namespace — admin-gated writes', () => {
       await seed(ctx, { revokedAt: new Date(Date.now() - 1000).toISOString() });
       expect(await rekey(ctx, { id: 'rk-old', publicKey: mlPem })).toBe('key_not_live');
       expect(await kidRows(ctx)).toHaveLength(1);
+    });
+
+    it('refuses a private-key PEM as invalid_public_key and writes nothing', async () => {
+      ctx = await mkServer();
+      await seed(ctx);
+      const privatePem = generateKeyPairSync('ml-dsa-65')
+        .privateKey.export({ type: 'pkcs8', format: 'pem' })
+        .toString();
+      expect(await rekey(ctx, { id: 'rk-old', publicKey: privatePem })).toBe('invalid_public_key');
+      const rows = await kidRows(ctx);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ publicKey: edPem, algorithm: 'EdDSA', revokedAt: null });
+    });
+
+    it('refuses a 1024-bit RSA key as weak_public_key on a re-key', async () => {
+      ctx = await mkServer();
+      await seed(ctx);
+      const weak = pemOf(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey);
+      expect(await rekey(ctx, { id: 'rk-old', publicKey: weak })).toBe('weak_public_key');
+      const rows = await kidRows(ctx);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ publicKey: edPem, revokedAt: null });
     });
 
     it('refuses publicKey with namespaces with rekey_exclusive', async () => {
