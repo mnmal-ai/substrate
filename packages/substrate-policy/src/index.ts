@@ -19,6 +19,25 @@ export {
   makeTokenProvider,
   type TokenProviderOpts
 } from './agent-token.js';
+export {
+  algorithmOfKey,
+  DEFAULT_MINT_ALGORITHM,
+  isJwtAlgorithm,
+  isKeyRowAlgorithm,
+  JWT_ALGORITHMS,
+  type JwtAlgorithm,
+  KEY_ROW_ALGORITHMS,
+  type KeyRowAlgorithm,
+  keyFingerprint,
+  keyMatchesAlgorithm,
+  MINTABLE_ALGORITHMS,
+  type MintableAlgorithm,
+  nodeKeyType,
+  POST_QUANTUM_ALGORITHMS,
+  parseAlgorithmFlag,
+  signJws,
+  verifyJws
+} from './algorithms.js';
 export { and, not, or } from './combinators.js';
 export { decodeList, encodeList } from './encoding.js';
 export {

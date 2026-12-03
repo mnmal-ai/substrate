@@ -32,6 +32,8 @@ export interface AdminCliEnv {
   /** `migrate-store`'s default source and target connection strings (`--from-env` / `--to-env` name others). */
   SUBSTRATE_MIGRATE_FROM_URL?: string;
   SUBSTRATE_MIGRATE_TO_URL?: string;
+  /** The server's key-algorithm policy; the CLI's direct writes honour it. */
+  SUBSTRATE_AUTH_ALGORITHMS?: string;
   HOME?: string;
 }
 

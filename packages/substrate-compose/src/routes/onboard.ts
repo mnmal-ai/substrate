@@ -191,7 +191,7 @@ const AUTH_INSTRUCTIONS = {
   },
   identity: {
     summary:
-      'A per-principal Ed25519 keypair makes your writes attribute as `createdBy`. The PUBLIC key is registered in the stack key registry as { kid, alg:"EdDSA", publicKey, kind:"agent"|"user" }; you sign a short-TTL EdDSA JWT with the PRIVATE half (claims: sub=kid, exp, ns, capabilities) and present it as the Bearer token. `exp` and `ns` are MANDATORY on EdDSA tokens — omit either and the token rejects; keep TTLs short and refresh before expiry.',
+      'A per-principal keypair makes your writes attribute as `createdBy`. ML-DSA-65 is the default algorithm for new keys (`substrate-admin keygen`); Ed25519 (`EdDSA`) stays supported. The PUBLIC key is registered in the stack key registry as { kid, alg:"ML-DSA-65"|"EdDSA", publicKey, kind:"agent"|"user" }, and the key type must match `alg`; you sign a short-TTL JWT with the PRIVATE half (claims: sub=kid, exp, ns, capabilities) and present it as the Bearer token. An ML-DSA-65 token is about 4.5 KB. `exp` and `ns` are MANDATORY on ML-DSA-65 and EdDSA tokens — omit either and the token rejects; keep TTLs short and refresh before expiry.',
     attribution:
       'kind:"agent" → createdBy:{kind:"agent", id:<kid>}; kind:"user" or omitted → kind:"user". A registry-backed token cannot inflate its ns/capabilities beyond what the registered key authorises (claim-vs-row intersection).',
     mcp: 'For the bundled MCP server, set SUBSTRATE_AGENT_KEY_PATH (private PEM path) + SUBSTRATE_AGENT_KEY_ID — it mints + refreshes the JWT and attaches the Bearer header automatically. Unset → anonymous, which only a stack in attribute mode will answer, and then for reads only.',
@@ -201,10 +201,10 @@ const AUTH_INSTRUCTIONS = {
   register: {
     method: 'POST',
     path: '/substrate/v1/_system/register',
-    body: '{ "inviteToken": "<token>", "publicKey": "<pem>", "algorithm": "EdDSA" }',
+    body: '{ "code": "<invite code>", "keyName": "<name>", "publicKey": "<pem>", "algorithm": "ML-DSA-65" }',
     notes: [
       'public route — rate-limited per peer IP (10 requests/60s default)',
-      'returns { kid, namespaces, capabilities } on success — no JWT is issued; you sign your own short-TTL EdDSA JWT with the private key whose public half you just registered'
+      'returns { kid, namespaces, capabilities } on success — no JWT is issued; you sign your own short-TTL JWT (ML-DSA-65 or EdDSA, matching the key) with the private key whose public half you just registered'
     ]
   },
   invites: {
@@ -213,7 +213,7 @@ const AUTH_INSTRUCTIONS = {
     body: '{ "namespaces": ["<ns>"], "capabilities": ["read", "mutate"], "ttlMs": 3600000 }',
     notes: [
       'admin-only — requires a JWT carrying the admin capability',
-      'returns { inviteToken, expiresAt } for one-time handoff to the registering agent'
+      'returns { code, expiresAt } for one-time handoff to the registering agent'
     ]
   },
   header: 'Authorization: Bearer <jwt>',

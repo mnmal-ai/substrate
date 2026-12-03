@@ -21,6 +21,7 @@ export type {
   AdminKeyRow,
   AdminRegisterInput,
   AdminRegisterResult,
+  AdminRekeyResult,
   AdminRevokeResult,
   AdminUpdateResult
 } from './admin/api.js';

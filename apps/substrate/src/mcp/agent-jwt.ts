@@ -1,7 +1,7 @@
 /**
  * Optional agent-identity JWT provider for the MCP client. When
- * SUBSTRATE_AGENT_KEY_PATH (path to an Ed25519 private PEM) + SUBSTRATE_AGENT_KEY_ID are
- * set, returns a cached short-TTL EdDSA JWT (refreshed before expiry) that the
+ * SUBSTRATE_AGENT_KEY_PATH (path to an ML-DSA-65 or Ed25519 private PEM) + SUBSTRATE_AGENT_KEY_ID are
+ * set, returns a cached short-TTL JWT (alg from the key type) (refreshed before expiry) that the
  * stack verifies in attribute mode → createdBy:{kind:'agent', id:<kid>}.
  * Returns null when neither is set (the MCP client then sends no Authorization);
  * setting only one throws.

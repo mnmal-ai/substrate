@@ -12,11 +12,12 @@
  * failure here leaves the filesystem untouched.
  */
 
-import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir, hostname as osHostname } from 'node:os';
 import { dirname, join as pathJoin } from 'node:path';
+import { DEFAULT_MINT_ALGORITHM, type MintableAlgorithm } from '@mnmal-ai/substrate-policy';
 import { AdminCliError } from '../../admin/errors.js';
+import { mintKeypair } from '../../admin/keys.js';
 import { oneLine } from '../../terminal-text.js';
 import { type HttpJsonFn, httpJson } from './http.js';
 import { decodeJoinToken } from './token.js';
@@ -25,6 +26,8 @@ export interface JoinArgs {
   token: string;
   name: string | undefined;
   keyOut: string | undefined;
+  /** Key type to generate; ML-DSA-65 when unset. */
+  algorithm?: MintableAlgorithm;
 }
 
 export interface JoinResult {
@@ -47,6 +50,13 @@ function asStringArray(value: unknown): Array<string> {
   if (!Array.isArray(value)) return [];
   return value.filter((v): v is string => typeof v === 'string');
 }
+
+/** Refusal codes a peer gives a key algorithm it cannot take. */
+const ALGORITHM_REFUSALS: ReadonlySet<string> = new Set([
+  'unsupported_algorithm',
+  'invalid_algorithm',
+  'algorithm_not_accepted'
+]);
 
 /** Map the callee's response into a specific operator-facing message. */
 function registerFailure(status: number, body: unknown, origin: string): AdminCliError {
@@ -82,8 +92,11 @@ function registerFailure(status: number, body: unknown, origin: string): AdminCl
     typeof body === 'object' && body !== null
       ? String((body as Record<string, unknown>).message ?? '')
       : '';
+  const hint = ALGORITHM_REFUSALS.has(String(code))
+    ? ' — if that server predates ML-DSA-65, retry with `--algorithm ed25519`'
+    : '';
   return new AdminCliError(
-    `${origin} refused the registration (HTTP ${status})${message.length > 0 ? `: ${oneLine(message)}` : ''}`,
+    `${origin} refused the registration (HTTP ${status})${message.length > 0 ? `: ${oneLine(message)}` : ''}${hint}`,
     3
   );
 }
@@ -114,10 +127,8 @@ export async function runJoin(args: JoinArgs, deps: JoinDeps = {}): Promise<Join
     );
   }
 
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519', {
-    publicKeyEncoding: { format: 'pem', type: 'spki' },
-    privateKeyEncoding: { format: 'pem', type: 'pkcs8' }
-  });
+  const algorithm = args.algorithm ?? DEFAULT_MINT_ALGORITHM;
+  const { privatePem, publicPem } = mintKeypair(algorithm);
 
   let res: Awaited<ReturnType<HttpJsonFn>>;
   try {
@@ -125,9 +136,9 @@ export async function runJoin(args: JoinArgs, deps: JoinDeps = {}): Promise<Join
       method: 'POST',
       body: {
         code: payload.code,
-        publicKey: publicKey.toString(),
+        publicKey: publicPem,
         keyName: `bridge from ${host}`,
-        algorithm: 'EdDSA'
+        algorithm
       }
     });
   } catch (err) {
@@ -160,7 +171,7 @@ export async function runJoin(args: JoinArgs, deps: JoinDeps = {}): Promise<Join
   try {
     mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
     // `wx`: a file that appeared since the check above is never written through.
-    writeFileSync(keyPath, privateKey.toString(), { mode: 0o600, flag: 'wx' });
+    writeFileSync(keyPath, privatePem, { mode: 0o600, flag: 'wx' });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new AdminCliError(

@@ -328,11 +328,29 @@ function buildEncodeCtx(
   return out;
 }
 
-/** The HTTP status for an engine refusal code: 403 when the caller lacks the grant, else 500. */
-export function refusalStatus(code: string): 403 | 500 {
-  return code === 'policy_denied' ||
-    code === 'unauthorized_namespace' ||
-    code === 'unauthorized_capability'
-    ? 403
-    : 500;
+/**
+ * The HTTP status for an engine refusal code: 403 when the caller lacks the grant,
+ * 409 when the key is not live, 422 when the deployment's algorithm policy refuses
+ * the key, 400 for a key or re-key the guard finds malformed, else 500.
+ */
+export function refusalStatus(code: string): 400 | 403 | 409 | 422 | 500 {
+  switch (code) {
+    case 'policy_denied':
+    case 'unauthorized_namespace':
+    case 'unauthorized_capability':
+      return 403;
+    case 'key_not_live':
+      return 409;
+    case 'algorithm_not_accepted':
+      return 422;
+    case 'unsupported_algorithm':
+    case 'hmac_not_allowed':
+    case 'algorithm_key_mismatch':
+    case 'invalid_public_key':
+    case 'weak_public_key':
+    case 'rekey_exclusive':
+      return 400;
+    default:
+      return 500;
+  }
 }

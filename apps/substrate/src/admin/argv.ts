@@ -37,7 +37,7 @@ export interface ArgvSpec {
  * deliberate and pinned by tests.
  */
 export const ARGV_SPEC: Record<string, ArgvSpec> = {
-  bootstrap: { valueFlags: [], boolFlags: ['--encrypt'], maxPositionals: 0 },
+  bootstrap: { valueFlags: ['--algorithm'], boolFlags: ['--encrypt'], maxPositionals: 0 },
   doctor: {
     valueFlags: ['--url'],
     boolFlags: ['--direct'],
@@ -46,11 +46,12 @@ export const ARGV_SPEC: Record<string, ArgvSpec> = {
     excess: (tok) => `doctor: unexpected argument '${tok}' (accepts --url <base> or --direct)`
   },
   onboard: {
-    valueFlags: ['--url'],
+    valueFlags: ['--url', '--algorithm'],
     boolFlags: ['--direct', '--check'],
     maxPositionals: 0,
-    hint: ' (accepts --url <base> and --check)',
-    excess: (tok) => `onboard: unexpected argument '${tok}' (accepts --url <base> and --check)`
+    hint: ' (accepts --url <base>, --algorithm and --check)',
+    excess: (tok) =>
+      `onboard: unexpected argument '${tok}' (accepts --url <base>, --algorithm and --check)`
   },
   list: {
     valueFlags: ['--url'],
@@ -66,7 +67,9 @@ export const ARGV_SPEC: Record<string, ArgvSpec> = {
     maxPositionals: 1,
     excess: (tok) => `revoke: unexpected extra argument '${tok}' — one <kid> at a time`
   },
-  rotate: { valueFlags: ['--out'], boolFlags: ['--encrypt'], maxPositionals: 1 },
+  rotate: { valueFlags: ['--out', '--algorithm'], boolFlags: ['--encrypt'], maxPositionals: 1 },
+  keygen: { valueFlags: ['--out', '--algorithm', '--name'], boolFlags: [], maxPositionals: 0 },
+  rekey: { valueFlags: ['--pubkey', '--url'], boolFlags: [], maxPositionals: 1 },
   register: {
     valueFlags: ['--pubkey', '--name', '--ns', '--caps', '--url', '--project'],
     boolFlags: [

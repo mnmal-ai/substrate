@@ -234,6 +234,12 @@ export function parseEnv(env: NodeJS.ProcessEnv): ParsedConfig {
   // effective value is read back off the parsed config rather than
   // re-derived here.
   knobs.record('authMode', 'SUBSTRATE_AUTH_MODE', env.SUBSTRATE_AUTH_MODE, auth?.mode ?? 'off');
+  knobs.record(
+    'authAlgorithms',
+    'SUBSTRATE_AUTH_ALGORITHMS',
+    env.SUBSTRATE_AUTH_ALGORITHMS,
+    auth?.acceptedAlgorithms !== undefined ? [...auth.acceptedAlgorithms].join(',') : null
+  );
   const publicOrigins = parsePublicOrigins(env.SUBSTRATE_PUBLIC_ORIGIN);
   const sweepIntervalMs = parseSweepIntervalMs(env, knobs);
   const inviteSweepIntervalMs = parseInviteSweepIntervalMs(env, knobs);

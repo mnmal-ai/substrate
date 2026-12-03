@@ -21,7 +21,7 @@
  * assembly + atomic write + response reporting on a memory substrate.
  */
 
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, type KeyObject, sign } from 'node:crypto';
 import {
   type AuthConfig,
   type ComposeResult,
@@ -32,6 +32,7 @@ import {
   signHs256
 } from '@mnmal-ai/substrate-compose';
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
+import { keyFingerprint } from '@mnmal-ai/substrate-policy';
 import { MemorySubstrateServer } from '@mnmal-ai/substrate-server-memory';
 import type { SubstrateResponse } from '@mnmal-ai/substrate-types';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -81,7 +82,8 @@ const open: Array<Ctx> = [];
 
 async function mkServer(
   identityDirectory?: AuthConfig['identityDirectory'],
-  adminCapability: string = ADMIN_CAP
+  adminCapability: string = ADMIN_CAP,
+  acceptedAlgorithms?: AuthConfig['acceptedAlgorithms']
 ): Promise<Ctx> {
   const server = new MemorySubstrateServer();
   const dataset = new MemoryDataset({ namespace: 'default' });
@@ -89,6 +91,7 @@ async function mkServer(
   const auth: AuthConfig = {
     keys: [{ kid: FILE_KID, alg: 'HS256', publicKey: SECRET }],
     adminCapability,
+    ...(acceptedAlgorithms !== undefined ? { acceptedAlgorithms } : {}),
     ...(identityDirectory !== undefined ? { identityDirectory } : {})
   };
   const composed = await compose({
@@ -738,5 +741,191 @@ describe('GET /substrate/v1/_system/keys — the gate is the point', () => {
     expect(jsonBody<{ code: string }>(res).code).toBe('invalid_filter');
     expect((await getKeys(ctx, null, '?filter=all')).status).toBe(401);
     expect((await getKeys(ctx, nonAdminToken(), '?filter=all')).status).toBe(403);
+  });
+});
+
+describe('POST /substrate/v1/_system/keys — ML-DSA-65', () => {
+  it('registers ML-DSA-65 from the PEM when algorithm is omitted', async () => {
+    const ctx = await mkServer();
+    const { publicKey } = generateKeyPairSync('ml-dsa-65');
+    const res = await postKeys(
+      ctx,
+      validBody({ publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString() })
+    );
+    expect(res.status).toBe(201);
+    expect(jsonBody<{ algorithm: string }>(res).algorithm).toBe('ML-DSA-65');
+    expect((await keyRows(ctx, 'agent-one@TestHost'))[0]?.algorithm).toBe('ML-DSA-65');
+  });
+
+  it('refuses ML-DSA-44 with unsupported_algorithm', async () => {
+    const ctx = await mkServer();
+    const res = await postKeys(ctx, validBody({ algorithm: 'ML-DSA-44' }));
+    expect(res.status).toBe(400);
+    expect(jsonBody<{ code: string }>(res).code).toBe('unsupported_algorithm');
+  });
+});
+
+describe('POST /substrate/v1/_system/keys — algorithm policy', () => {
+  it('refuses an EdDSA key under an ML-DSA-65-only policy with 422 algorithm_not_accepted', async () => {
+    // HS256 stays accepted: the test's own admin token is signed with the file secret.
+    const ctx = await mkServer(undefined, ADMIN_CAP, new Set(['ML-DSA-65', 'HS256']));
+    const res = await postKeys(ctx, validBody());
+    expect(res.status).toBe(422);
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_not_accepted');
+    expect(await keyRows(ctx, 'agent-one@TestHost')).toHaveLength(0);
+  });
+});
+
+describe('PATCH /substrate/v1/_system/keys — re-key in place', () => {
+  const KID = 'agent-one@TestHost';
+  // `default/Todo` stands in for a directory: `title` holds the kid, `done` is the active flag.
+  const directory = { frame: 'default/Todo', kidField: 'title', activeField: 'done' };
+  const pemOf = (k: KeyObject): string => k.export({ type: 'spki', format: 'pem' }).toString();
+  const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url');
+  function mint(alg: 'EdDSA' | 'ML-DSA-65', privateKey: KeyObject): string {
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const claims = { sub: KID, exp, ns: ['default'], capabilities: ['read'] };
+    const input = `${b64({ alg, typ: 'JWT', kid: KID })}.${b64(claims)}`;
+    return `${input}.${sign(null, Buffer.from(input), privateKey).toString('base64url')}`;
+  }
+  const whoami = (ctx: Ctx, token: string) =>
+    ctx.server.inject({
+      method: 'GET',
+      path: '/substrate/v1/whoami',
+      headers: { authorization: `Bearer ${token}` },
+      body: null
+    });
+  const ed = generateKeyPairSync('ed25519');
+  const ml = generateKeyPairSync('ml-dsa-65');
+
+  async function registered(dir?: AuthConfig['identityDirectory']): Promise<Ctx> {
+    const ctx = await mkServer(dir);
+    const res = await postKeys(
+      ctx,
+      validBody({ publicKey: pemOf(ed.publicKey), directory: { create: false } })
+    );
+    expect(res.status, bodyToString(res)).toBe(201);
+    return ctx;
+  }
+
+  async function directoryRows(ctx: Ctx): Promise<unknown> {
+    const res = await ctx.server.inject({
+      method: 'POST',
+      path: '/substrate/v1/query',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken()}` },
+      body: Buffer.from(
+        JSON.stringify({
+          'default/Todo': {
+            params: { where: { title: { eq: KID } } },
+            fields: { id: true, title: true, done: true }
+          }
+        })
+      )
+    });
+    return jsonBody<{ data: Record<string, unknown> }>(res).data['default/Todo'];
+  }
+
+  it('PATCH {kid, publicKey} switches the credential live', async () => {
+    const ctx = await registered(directory);
+    const seeded = await ctx.server.inject({
+      method: 'POST',
+      path: '/substrate/v1/mutate',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken()}` },
+      body: Buffer.from(
+        JSON.stringify({
+          'default/createTodo': { params: { title: KID, done: true }, fields: { id: true } }
+        })
+      )
+    });
+    expect(seeded.status, bodyToString(seeded)).toBe(200);
+    const dirBefore = await directoryRows(ctx);
+
+    const oldToken = mint('EdDSA', ed.privateKey);
+    expect((await whoami(ctx, oldToken)).status).toBe(200);
+
+    const res = await patchKeys(ctx, { kid: KID, publicKey: pemOf(ml.publicKey) });
+    expect(res.status, bodyToString(res)).toBe(200);
+    expect(jsonBody(res)).toEqual({
+      kid: KID,
+      rekeyed: true,
+      algorithm: 'ML-DSA-65',
+      fingerprint: keyFingerprint(pemOf(ml.publicKey))
+    });
+
+    expect((await whoami(ctx, oldToken)).status).toBe(401);
+    const fresh = await whoami(ctx, mint('ML-DSA-65', ml.privateKey));
+    expect(fresh.status).toBe(200);
+    expect(jsonBody<{ identity: { id: string } | null }>(fresh).identity?.id).toBe(KID);
+    expect(await directoryRows(ctx)).toEqual(dirBefore);
+  });
+
+  it('refuses a private-key PEM', async () => {
+    const ctx = await registered();
+    const before = await keyRows(ctx, KID);
+    const res = await patchKeys(ctx, {
+      kid: KID,
+      publicKey: ml.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    });
+    expect(res.status).toBe(400);
+    expect(jsonBody<{ code: string }>(res).code).toBe('invalid_public_key');
+    expect(await keyRows(ctx, KID)).toEqual(before);
+  });
+
+  it('refuses an EdDSA key under an ML-DSA-65-only policy with 422 and writes nothing', async () => {
+    const ctx = await mkServer(undefined, ADMIN_CAP, new Set(['ML-DSA-65', 'HS256']));
+    await ctx.substrateDataset.write(KEY_TYPE, [
+      {
+        id: 'seed-1',
+        kid: KID,
+        name: 'agent one',
+        algorithm: 'ML-DSA-65',
+        publicKey: pemOf(ml.publicKey),
+        namespaces: 'default',
+        capabilities: 'read',
+        revokedAt: null
+      }
+    ]);
+    const before = await keyRows(ctx, KID);
+    const res = await patchKeys(ctx, { kid: KID, publicKey: pemOf(ed.publicKey) });
+    expect(res.status, bodyToString(res)).toBe(422);
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_not_accepted');
+    expect(await keyRows(ctx, KID)).toEqual(before);
+  });
+
+  it('refuses a revoked kid with 409 key_not_live', async () => {
+    const ctx = await registered();
+    expect((await patchKeys(ctx, { kid: KID, revoke: true })).status).toBe(200);
+    const res = await patchKeys(ctx, { kid: KID, publicKey: pemOf(ml.publicKey) });
+    expect(res.status, bodyToString(res)).toBe(409);
+    expect(jsonBody<{ code: string }>(res).code).toBe('key_not_live');
+    expect(await keyRows(ctx, KID)).toHaveLength(1);
+  });
+
+  it('refuses an unknown kid with 404 unknown_kid', async () => {
+    const ctx = await registered();
+    const res = await patchKeys(ctx, { kid: 'nobody@TestHost', publicKey: pemOf(ml.publicKey) });
+    expect(res.status).toBe(404);
+    expect(jsonBody<{ code: string }>(res).code).toBe('unknown_kid');
+  });
+
+  it('refuses a declared algorithm that does not match the PEM with 400 algorithm_key_mismatch', async () => {
+    const ctx = await registered();
+    const before = await keyRows(ctx, KID);
+    const res = await patchKeys(ctx, {
+      kid: KID,
+      publicKey: pemOf(ed.publicKey),
+      algorithm: 'ML-DSA-65'
+    });
+    expect(res.status, bodyToString(res)).toBe(400);
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_key_mismatch');
+    expect(await keyRows(ctx, KID)).toEqual(before);
+  });
+
+  it('refuses publicKey combined with revoke as rekey_exclusive', async () => {
+    const ctx = await registered();
+    const res = await patchKeys(ctx, { kid: KID, publicKey: pemOf(ml.publicKey), revoke: true });
+    expect(res.status).toBe(400);
+    expect(jsonBody<{ code: string }>(res).code).toBe('rekey_exclusive');
+    expect((await keyRows(ctx, KID)).map((r) => r.revokedAt)).toEqual([null]);
   });
 });

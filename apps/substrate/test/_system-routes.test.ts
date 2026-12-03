@@ -72,7 +72,12 @@ interface Ctx {
   rateLimiter: RateLimiter;
 }
 
-async function mkServer(overrides: { rateLimiter?: RateLimiter } = {}): Promise<Ctx> {
+async function mkServer(
+  overrides: {
+    rateLimiter?: RateLimiter;
+    acceptedAlgorithms?: AuthConfig['acceptedAlgorithms'];
+  } = {}
+): Promise<Ctx> {
   const server = new MemorySubstrateServer();
   const dataset = new MemoryDataset({ namespace: 'default' });
   const substrateDataset = new MemoryDataset({ namespace: SYSTEM_NAMESPACE });
@@ -83,7 +88,12 @@ async function mkServer(overrides: { rateLimiter?: RateLimiter } = {}): Promise<
     server,
     dataset,
     datasets: { [SYSTEM_NAMESPACE]: substrateDataset },
-    auth: authCfg,
+    auth: {
+      ...authCfg,
+      ...(overrides.acceptedAlgorithms !== undefined
+        ? { acceptedAlgorithms: overrides.acceptedAlgorithms }
+        : {})
+    },
     registerRateLimiter: rateLimiter,
     coordinators: [fixturePlugin]
   });
@@ -468,7 +478,7 @@ describe('POST /substrate/v1/_system/register — happy path + validation', () =
     expect(jsonBody<{ code: string }>(res).code).toBe('invite_expired');
   });
 
-  it('algorithm mismatches PEM type → 400 key_algorithm_mismatch', async () => {
+  it('algorithm mismatches PEM type → 400 algorithm_key_mismatch', async () => {
     ctx = await mkServer();
     const code = await mintInvite(ctx);
     const rsaPublicKeyPem = rsaPem();
@@ -479,7 +489,56 @@ describe('POST /substrate/v1/_system/register — happy path + validation', () =
       algorithm: 'EdDSA'
     });
     expect(res.status).toBe(400);
-    expect(jsonBody<{ code: string }>(res).code).toBe('key_algorithm_mismatch');
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_key_mismatch');
+  });
+
+  it('ML-DSA-65 PEM with no algorithm registers ML-DSA-65', async () => {
+    ctx = await mkServer();
+    const code = await mintInvite(ctx);
+    const { publicKey } = generateKeyPairSync('ml-dsa-65');
+    const res = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      keyName: 'pq'
+    });
+    expect(res.status).toBe(201);
+    const { rows } = await ctx.substrateDataset.read(KEY_TYPE, {});
+    expect(rows.some((r) => r.algorithm === 'ML-DSA-65')).toBe(true);
+  });
+
+  it('refuses an EdDSA key under an ML-DSA-65-only policy and leaves the invite usable', async () => {
+    // HS256 stays accepted: the test's own admin token is signed with the file secret.
+    ctx = await mkServer({ acceptedAlgorithms: new Set(['ML-DSA-65', 'HS256']) });
+    const code = await mintInvite(ctx);
+    const res = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: edPem().publicKeyPem,
+      keyName: 'ed',
+      algorithm: 'EdDSA'
+    });
+    expect(res.status).toBe(422);
+    expect(jsonBody<{ code: string }>(res).code).toBe('algorithm_not_accepted');
+    expect((await ctx.substrateDataset.read(KEY_TYPE, {})).rows).toHaveLength(0);
+    const { publicKey } = generateKeyPairSync('ml-dsa-65');
+    const retry = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      keyName: 'pq'
+    });
+    expect(retry.status).toBe(201);
+  });
+
+  it('unknown algorithm → 400 unsupported_algorithm', async () => {
+    ctx = await mkServer();
+    const code = await mintInvite(ctx);
+    const res = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: edPem().publicKeyPem,
+      keyName: 'x',
+      algorithm: 'ML-DSA-44'
+    });
+    expect(res.status).toBe(400);
+    expect(jsonBody<{ code: string }>(res).code).toBe('unsupported_algorithm');
   });
 
   it('HS256 → 400 hmac_not_allowed', async () => {

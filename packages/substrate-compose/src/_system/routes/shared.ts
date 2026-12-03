@@ -4,9 +4,17 @@
  * the hosted-namespace guard. `../routes.ts` re-exports the public surface.
  */
 
-import { createPublicKey } from 'node:crypto';
+import { createPublicKey, type KeyObject } from 'node:crypto';
 import type { Engine } from '@mnmal-ai/substrate-core';
-import { grantEntriesConfer, grantEntryError } from '@mnmal-ai/substrate-policy';
+import {
+  algorithmOfKey,
+  grantEntriesConfer,
+  grantEntryError,
+  isKeyRowAlgorithm,
+  KEY_ROW_ALGORITHMS,
+  type KeyRowAlgorithm,
+  keyMatchesAlgorithm
+} from '@mnmal-ai/substrate-policy';
 import type { HttpHandler, SubstrateResponse } from '@mnmal-ai/substrate-types';
 import { jsonResponse, parseJsonBody } from '../../routes/helpers.js';
 import type { IdentityDirectoryConfig } from '../types.js';
@@ -18,7 +26,7 @@ export const MAX_TTL_MS = 30 * 86_400_000;
 export const DEFAULT_TTL_MS = 86_400_000;
 export const MAX_KEY_NAME = 128;
 
-export type RegisterAlgorithm = 'EdDSA' | 'RS256' | 'ES256';
+export type RegisterAlgorithm = KeyRowAlgorithm;
 
 // `_system` routes return `{ code, message }` rather than helpers.ts's
 // `{ error }` shape.
@@ -50,7 +58,8 @@ export function base64Url(buf: Buffer): string {
 }
 
 export interface AsymmetricKeyInfo {
-  kind: 'rsa' | 'ec' | 'ed25519';
+  key: KeyObject;
+  kind: 'rsa' | 'ec' | 'ed25519' | 'ml-dsa-65';
   namedCurve?: string;
   modulusLength?: number;
 }
@@ -67,33 +76,67 @@ export function weakKeyResponse(info: AsymmetricKeyInfo): SubstrateResponse | nu
   );
 }
 
-export function parsePublicKeyInfo(pem: string): AsymmetricKeyInfo | null {
+/** The public key a PEM holds, or null when it is unreadable or is a private key. */
+export function readPublicKey(pem: string): KeyObject | null {
   // `createPublicKey` accepts a PRIVATE key PEM and silently derives the public
   // half, so a caller who pastes the wrong file would publish their signing
   // key and get a working credential. Refuse any private-key PEM header.
   if (/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/.test(pem)) return null;
   try {
-    const key = createPublicKey(pem);
-    const kind = key.asymmetricKeyType;
-    if (kind === 'rsa' || kind === 'ec' || kind === 'ed25519') {
-      const info: AsymmetricKeyInfo = { kind };
-      const namedCurve = key.asymmetricKeyDetails?.namedCurve;
-      if (namedCurve !== undefined) info.namedCurve = namedCurve;
-      const modulusLength = key.asymmetricKeyDetails?.modulusLength;
-      if (modulusLength !== undefined) info.modulusLength = modulusLength;
-      return info;
-    }
-    return null;
+    return createPublicKey(pem);
   } catch {
     return null;
   }
 }
 
+/**
+ * The key-row algorithm for a registration: the declared one, or the PEM's own
+ * when omitted. A refusal response when it is symmetric, unknown, or underivable.
+ */
+export function resolveAlgorithm(
+  declared: unknown,
+  pem: string
+): RegisterAlgorithm | SubstrateResponse {
+  let algorithm: unknown = declared;
+  if (algorithm === undefined) {
+    const key = readPublicKey(pem);
+    if (key === null) {
+      return badRequest('invalid_public_key', 'publicKey failed to parse as a PEM public key');
+    }
+    algorithm = algorithmOfKey(key) ?? undefined;
+  }
+  if (algorithm === 'HS256') {
+    return badRequest(
+      'hmac_not_allowed',
+      `symmetric algorithms (e.g. HS256) are rejected at the registration boundary; use ${KEY_ROW_ALGORITHMS.join(' / ')}`
+    );
+  }
+  if (!isKeyRowAlgorithm(algorithm)) {
+    return badRequest(
+      'unsupported_algorithm',
+      `algorithm must be one of ${KEY_ROW_ALGORITHMS.join(' / ')}`
+    );
+  }
+  return algorithm;
+}
+
+export function parsePublicKeyInfo(pem: string): AsymmetricKeyInfo | null {
+  const key = readPublicKey(pem);
+  if (key === null) return null;
+  const kind = key.asymmetricKeyType as string | undefined;
+  if (kind === 'rsa' || kind === 'ec' || kind === 'ed25519' || kind === 'ml-dsa-65') {
+    const info: AsymmetricKeyInfo = { key, kind };
+    const namedCurve = key.asymmetricKeyDetails?.namedCurve;
+    if (namedCurve !== undefined) info.namedCurve = namedCurve;
+    const modulusLength = key.asymmetricKeyDetails?.modulusLength;
+    if (modulusLength !== undefined) info.modulusLength = modulusLength;
+    return info;
+  }
+  return null;
+}
+
 export function algorithmMatchesKey(alg: RegisterAlgorithm, info: AsymmetricKeyInfo): boolean {
-  if (alg === 'EdDSA') return info.kind === 'ed25519';
-  if (alg === 'RS256') return info.kind === 'rsa';
-  if (alg === 'ES256') return info.kind === 'ec' && info.namedCurve === 'prime256v1';
-  return false;
+  return keyMatchesAlgorithm(alg, info.key);
 }
 
 /**

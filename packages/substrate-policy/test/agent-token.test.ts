@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { type createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,9 +6,11 @@ import { describe, expect, it } from 'vitest';
 import {
   ADMIN_CAPABILITIES,
   adminClaimCapabilities,
+  explainKeyLoadFailure,
   makeAuthorizationProvider,
   makeTokenProvider
 } from '../src/agent-token.js';
+import { verifyJws } from '../src/algorithms.js';
 
 function writeKey(): string {
   const { privateKey } = generateKeyPairSync('ed25519');
@@ -120,5 +122,81 @@ describe('adminClaimCapabilities', () => {
     expect(adminClaimCapabilities({ SUBSTRATE_ADMIN_CAPABILITY: 'admin' })).toEqual(
       ADMIN_CAPABILITIES
     );
+  });
+});
+
+describe('makeTokenProvider algorithm from the key', () => {
+  function writeAs(
+    type: 'ml-dsa-65' | 'rsa',
+    enc?: string
+  ): { path: string; pub: ReturnType<typeof createPublicKey> } {
+    const { privateKey, publicKey } =
+      type === 'rsa'
+        ? generateKeyPairSync('rsa', { modulusLength: 2048 })
+        : generateKeyPairSync('ml-dsa-65');
+    const path = join(mkdtempSync(join(tmpdir(), 'substrate-token-')), 'test.key');
+    writeFileSync(
+      path,
+      privateKey
+        .export({
+          type: 'pkcs8',
+          format: 'pem',
+          ...(enc ? { cipher: 'aes-256-cbc', passphrase: enc } : {})
+        })
+        .toString()
+    );
+    return { path, pub: publicKey };
+  }
+
+  function check(jwt: string, pub: ReturnType<typeof createPublicKey>) {
+    const [h, p, s] = jwt.split('.');
+    expect(decode(h!).alg).toBe('ML-DSA-65');
+    return verifyJws(
+      'ML-DSA-65',
+      pub,
+      Buffer.from(`${h}.${p}`, 'utf8'),
+      Buffer.from(s!, 'base64url')
+    );
+  }
+
+  it('mints ML-DSA-65 tokens from an ML-DSA key', () => {
+    const { path, pub } = writeAs('ml-dsa-65');
+    expect(check(makeTokenProvider({ keyPath: path, kid: 'k@h' })(), pub)).toBe(true);
+  });
+
+  it('mints from a passphrase-encrypted ML-DSA key', () => {
+    const { path, pub } = writeAs('ml-dsa-65', 'pw');
+    const jwt = makeTokenProvider({ keyPath: path, kid: 'k@h' }, { passphrase: 'pw' })();
+    expect(check(jwt, pub)).toBe(true);
+  });
+
+  it('refuses an RSA key at construction', () => {
+    const { path } = writeAs('rsa');
+    expect(() => makeTokenProvider({ keyPath: path, kid: 'k@h' })).toThrow(
+      new RegExp(`${path}.*rsa.*ML-DSA-65 or EdDSA`)
+    );
+  });
+
+  it('lazyKey defers the refusal to the first mint', () => {
+    const { path } = writeAs('rsa');
+    const provider = makeTokenProvider({ keyPath: path, kid: 'k@h' }, { lazyKey: true });
+    expect(() => provider()).toThrow(/rsa/);
+  });
+});
+
+describe('explainKeyLoadFailure', () => {
+  const unsupported = new Error('error:1E08010C:DECODER routines::unsupported');
+
+  it('names the key path, OpenSSL and the 3.5 floor for an unsupported-format failure', () => {
+    const out = explainKeyLoadFailure(unsupported, '/keys/agent.key') as Error;
+    expect(out.message).toContain('/keys/agent.key');
+    expect(out.message).toContain(process.versions.openssl);
+    expect(out.message).toContain('OpenSSL 3.5+');
+    expect(out.cause).toBe(unsupported);
+  });
+
+  it('leaves any other failure untouched', () => {
+    const other = new Error('bad decrypt');
+    expect(explainKeyLoadFailure(other, '/keys/agent.key')).toBe(other);
   });
 });

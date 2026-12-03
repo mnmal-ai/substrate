@@ -69,6 +69,25 @@ export const REVOKE_EXIT_CODES: Record<KeyMutationRefusal['code'], number> = {
 };
 
 /**
+ * `rekey` refusal code -> CLI exit code. Values are stable: scripts key on them.
+ * Exit 1 is a usage error or a missing credential, 6 a network failure; the rest
+ * are the server's refusals.
+ */
+export const REKEY_EXIT_CODES: Record<string, number> = {
+  key_not_live: 2,
+  unknown_kid: 2,
+  algorithm_not_accepted: 3,
+  algorithm_key_mismatch: 4,
+  unsupported_algorithm: 4,
+  invalid_public_key: 4,
+  weak_public_key: 4,
+  rekey_exclusive: 4
+};
+
+/** Exit code of a `rekey` that could not reach the server. */
+export const REKEY_NETWORK_EXIT = 6;
+
+/**
  * `update` refusal code -> CLI exit code. Values are stable: scripts key on
  * them. Guards, in the order they fire:
  *   - unknown kid → exit 2; revoked kid → exit 3 (updating a revoked key would

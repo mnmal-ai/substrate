@@ -10,12 +10,13 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import type { JwtAlgorithm } from '@mnmal-ai/substrate-policy';
 import type { Dataset, HttpHandler, SubstrateResponse } from '@mnmal-ai/substrate-types';
 import { extractClientIp, ipCapKey, jsonResponse } from '../../routes/helpers.js';
 import { buildAuditRow } from '../install.js';
 import type { RateLimiter } from '../rate-limit.js';
 import type { KeyRegistry } from '../registry.js';
-import { AUDIT_EVENT_TYPE, INVITE_TYPE, inviteRowId, KEY_ALGORITHMS, KEY_TYPE } from '../types.js';
+import { AUDIT_EVENT_TYPE, INVITE_TYPE, inviteRowId, KEY_TYPE } from '../types.js';
 import {
   algorithmMatchesKey,
   badRequest,
@@ -24,6 +25,7 @@ import {
   parseBody,
   parsePublicKeyInfo,
   type RegisterAlgorithm,
+  resolveAlgorithm,
   weakKeyResponse
 } from './shared.js';
 
@@ -57,29 +59,13 @@ function validateRegisterBody(raw: unknown): RegisterBody | SubstrateResponse {
   if (/[\p{Cc}\u2028\u2029]/u.test(b.keyName)) {
     return badRequest('invalid_key_name', 'keyName must not contain control characters');
   }
-  if (typeof b.algorithm !== 'string') {
-    return badRequest('invalid_algorithm', 'algorithm must be one of EdDSA / RS256 / ES256');
-  }
-  // Invariant: HS256 (and every other symmetric alg) is rejected at the
-  // register surface. The error code matches the dataset-boundary code so
-  // clients can branch on one identifier regardless of the rejection path.
-  if (b.algorithm === 'HS256') {
-    return badRequest(
-      'hmac_not_allowed',
-      'symmetric algorithms (e.g. HS256) are rejected at the register boundary; use EdDSA / RS256 / ES256'
-    );
-  }
-  if (!KEY_ALGORITHMS.has(b.algorithm as RegisterAlgorithm)) {
-    return badRequest(
-      'invalid_algorithm',
-      `algorithm must be one of ${[...KEY_ALGORITHMS].join(', ')}`
-    );
-  }
+  const algorithm = resolveAlgorithm(b.algorithm, b.publicKey);
+  if (typeof algorithm !== 'string') return algorithm;
   return {
     code: b.code,
     publicKey: b.publicKey,
     keyName: b.keyName,
-    algorithm: b.algorithm as RegisterAlgorithm
+    algorithm
   };
 }
 
@@ -87,7 +73,11 @@ export function registerRoute(
   dataset: Dataset,
   registry: KeyRegistry,
   rateLimiter: RateLimiter,
-  opts: { now?: () => Date; trustedProxies: Set<string> }
+  opts: {
+    now?: () => Date;
+    trustedProxies: Set<string>;
+    acceptedAlgorithms?: ReadonlySet<JwtAlgorithm>;
+  }
 ): HttpHandler {
   const now = opts.now ?? ((): Date => new Date());
   const trustedProxies = opts.trustedProxies;
@@ -118,6 +108,13 @@ export function registerRoute(
     const validated = validateRegisterBody(parsed.value);
     if ('status' in validated) return validated;
     const body = validated;
+    // Refused before the invite is read, so it stays redeemable.
+    if (opts.acceptedAlgorithms !== undefined && !opts.acceptedAlgorithms.has(body.algorithm)) {
+      return jsonResponse(422, {
+        code: 'algorithm_not_accepted',
+        message: `algorithm '${body.algorithm}' is outside this deployment's accepted set (${[...opts.acceptedAlgorithms].join(', ')})`
+      });
+    }
 
     const keyInfo = parsePublicKeyInfo(body.publicKey);
     if (keyInfo === null) {
@@ -125,7 +122,7 @@ export function registerRoute(
     }
     if (!algorithmMatchesKey(body.algorithm, keyInfo)) {
       return badRequest(
-        'key_algorithm_mismatch',
+        'algorithm_key_mismatch',
         `publicKey type '${keyInfo.kind}${keyInfo.namedCurve ? `:${keyInfo.namedCurve}` : ''}' does not match declared algorithm '${body.algorithm}'`
       );
     }

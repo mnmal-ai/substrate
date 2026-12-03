@@ -122,6 +122,28 @@ describe('/keys', () => {
     app.unmount();
   });
 
+  it('marks a live EdDSA key not post-quantum, and an ML-DSA key not', async () => {
+    const rows = [
+      row('a-agent@Box', 'journal'),
+      { ...row('m-agent@Box', 'journal'), algorithm: 'ML-DSA-65' }
+    ];
+    const app = start({ keys: async () => rows });
+    await open(app);
+    app.stdin.write(ENTER);
+    await tick();
+    expect(app.frame()).toContain('EdDSA');
+    expect(app.frame()).toContain('not post-quantum');
+    app.stdin.write('\u007F');
+    await tick();
+    app.stdin.write(DOWN);
+    await tick();
+    app.stdin.write(ENTER);
+    await tick();
+    expect(app.frame()).toContain('ML-DSA-65');
+    expect(app.frame()).not.toContain('not post-quantum');
+    app.unmount();
+  });
+
   it('4. locking while an admin-read table is open closes it, with a note', async () => {
     const admin = createAdminSession({
       endpoint: 'http://h',

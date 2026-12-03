@@ -45,7 +45,13 @@ export interface AdminRevokeResult {
     | { readonly deactivated: false; readonly reason: string };
 }
 
-export type AdminKeyAlgorithm = 'EdDSA' | 'RS256' | 'ES256';
+export type AdminKeyAlgorithm = 'ML-DSA-65' | 'EdDSA' | 'RS256' | 'ES256';
+
+export interface AdminRekeyResult {
+  readonly kid: string;
+  readonly algorithm: AdminKeyAlgorithm;
+  readonly fingerprint: string;
+}
 
 export interface AdminRegisterInput {
   readonly kid: string;
@@ -112,6 +118,12 @@ export interface AdminApi extends SurgeryApi {
   /** PATCH of a key's name alone; its grant stays as stored. */
   rename(kid: string, name: string, opts?: { signal?: AbortSignal }): Promise<AdminUpdateResult>;
   revoke(kid: string, opts?: { signal?: AbortSignal }): Promise<AdminRevokeResult>;
+  /** PATCH of a live key's material: same kid and grant, new public key (PEM). The old key stops verifying at once. */
+  rekey(
+    kid: string,
+    publicKeyPem: string,
+    opts?: { signal?: AbortSignal }
+  ): Promise<AdminRekeyResult>;
   register(
     input: AdminRegisterInput,
     opts?: { signal?: AbortSignal }
@@ -182,6 +194,14 @@ export function createAdminApi(t: HttpTransport): AdminApi {
         ...(opts.signal !== undefined ? { signal: opts.signal } : {})
       });
       return (await res.json()) as AdminRevokeResult;
+    },
+    async rekey(kid, publicKeyPem, opts = {}) {
+      const res = await t.raw('/substrate/v1/_system/keys', {
+        method: 'PATCH',
+        body: { kid, publicKey: publicKeyPem },
+        ...(opts.signal !== undefined ? { signal: opts.signal } : {})
+      });
+      return (await res.json()) as AdminRekeyResult;
     },
     async register(input, opts = {}) {
       const body: Record<string, unknown> = {

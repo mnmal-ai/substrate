@@ -42,10 +42,17 @@ export type Flow =
       readonly name?: string;
     }
   | { readonly kind: 'invite' }
-  | { readonly kind: 'revoke'; readonly row: AdminKeyRow };
+  | { readonly kind: 'revoke'; readonly row: AdminKeyRow }
+  | {
+      readonly kind: 'rekey';
+      readonly row: AdminKeyRow;
+      readonly publicKey: string;
+      readonly algorithm: AdminKeyAlgorithm;
+      readonly fingerprint: string;
+    };
 
 export interface EditState {
-  readonly flow: Exclude<Flow, { kind: 'revoke' }>;
+  readonly flow: Exclude<Flow, { kind: 'revoke' | 'rekey' }>;
   readonly matrix: Matrix;
   readonly table: readonly AdminKeyRow[];
   readonly discardArmed: boolean;
@@ -59,7 +66,8 @@ export type PromptPurpose =
   | 'reg-name'
   | 'invite-kid'
   | 'invite-ttl'
-  | 'rename';
+  | 'rename'
+  | 'rekey-pubkey';
 export interface PromptState {
   readonly purpose: PromptPurpose;
   readonly label: string;
@@ -164,6 +172,7 @@ export function targetOf(flow: Flow): string {
   switch (flow.kind) {
     case 'update':
     case 'revoke':
+    case 'rekey':
       return flow.row.kid;
     case 'register':
       return flow.kid;
@@ -285,6 +294,9 @@ function reviewView(
       break;
     case 'revoke':
       body.push(`  ${f.row.kid} loses access immediately`);
+      break;
+    case 'rekey':
+      body.push(`  ${f.row.algorithm} → ${f.algorithm} · ${f.fingerprint}`);
       break;
   }
   const v = s.verdict;
@@ -674,6 +686,60 @@ export function editorPanels(deps: TuiDeps): {
             );
             return undefined;
           }
+          case 'rekey-pubkey': {
+            const expanded = expandHome(text);
+            if ('error' in expanded) return { ...s, error: expanded.error };
+            const path = expanded.path;
+            const kid = s.kid;
+            const row = s.table.find((x) => x.kid === kid);
+            if (row === undefined) return undefined;
+            const mine = (cur: PromptState) => cur.purpose === 'rekey-pubkey' && cur.kid === kid;
+            void readFile(path, 'utf8').then(
+              (pem) => {
+                const read = readPublicKey(pem);
+                if (!read.ok) {
+                  ctx.update('prompt', (cur) => (mine(cur) ? { ...cur, error: read.reason } : cur));
+                  return;
+                }
+                let open = false;
+                ctx.update('prompt', (cur) => {
+                  open = mine(cur);
+                  return cur;
+                });
+                if (!open) return;
+                const flow: Flow = {
+                  kind: 'rekey',
+                  row,
+                  publicKey: pem,
+                  algorithm: read.algorithm,
+                  fingerprint: read.fingerprint
+                };
+                switchTo(ctx, deps, 'review', {
+                  flow,
+                  edit: null,
+                  next: null,
+                  verdict: {
+                    kind: 'ok',
+                    tier: 2,
+                    flags: [],
+                    reasons: ['replaces the key: the old private key stops working at once']
+                  },
+                  stage: 'review',
+                  error: null,
+                  mismatch: false,
+                  table: s.table
+                });
+              },
+              (err: unknown) => {
+                const code = (err as { code?: unknown }).code;
+                const why = typeof code === 'string' ? code : 'unreadable';
+                ctx.update('prompt', (cur) =>
+                  mine(cur) ? { ...cur, error: `cannot read ${path}: ${why}` } : cur
+                );
+              }
+            );
+            return { ...s, error: null };
+          }
           case 'rename': {
             const kid = s.kid;
             if (kid === undefined) return undefined;
@@ -855,6 +921,14 @@ export function editorPanels(deps: TuiDeps): {
         if (f.kind === 'revoke') {
           await client.admin.revoke(f.row.kid);
           return { line: `✓ revoked ${f.row.kid}` };
+        }
+        if (f.kind === 'rekey') {
+          // The PEM as read: the server fingerprints the body it receives.
+          const out = await client.admin.rekey(f.row.kid, f.publicKey);
+          return {
+            line: `✓ re-keyed ${f.row.kid} ${out.algorithm} ${out.fingerprint}`,
+            select: f.row.kid
+          };
         }
         const w = toWire(s.next ?? new Map());
         const shown = compactGrant(w.namespaces.join(','), w.capabilities.join(','));

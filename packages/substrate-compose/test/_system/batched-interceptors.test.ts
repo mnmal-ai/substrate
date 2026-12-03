@@ -11,6 +11,7 @@ import type { RequestContext } from '@mnmal-ai/substrate-types';
 import { describe, expect, it } from 'vitest';
 import { installSystemNamespace } from '../../src/_system/install.js';
 import { AUDIT_EVENT_TYPE, SYSTEM_NAMESPACE } from '../../src/_system/types.js';
+import { edPublicPem } from './key-fixtures.js';
 
 const NOW = (): Date => new Date('2026-11-01T00:00:00Z');
 const CTX = {
@@ -76,7 +77,7 @@ describe('_system interceptors on a mutate array (#1953)', () => {
         kid,
         name: kid,
         algorithm: 'EdDSA',
-        publicKey: `pk-${kid}`,
+        publicKey: edPublicPem(),
         namespaces: '*',
         capabilities: 'read,mutate,admin',
         revokedAt: null

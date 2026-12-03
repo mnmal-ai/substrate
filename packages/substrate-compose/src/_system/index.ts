@@ -61,6 +61,7 @@ export {
   type KeyRecord,
   type KeyRegistry
 } from './registry.js';
+export { MIN_RSA_MODULUS_BITS } from './routes/shared.js';
 export {
   extractClientIp,
   invitesRoute,

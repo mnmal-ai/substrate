@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { KeyRecord, KeyRegistry } from '../src/_system/registry.js';
 import {
@@ -177,5 +177,31 @@ describe('a registry key whose stored grant does not parse', () => {
     } finally {
       stderr.mockRestore();
     }
+  });
+});
+
+describe('an ML-DSA-44 token', () => {
+  it('is unsupported_alg', () => {
+    const { privateKey } = generateKeyPairSync('ml-dsa-44');
+    const b64 = (v: Buffer | object): string =>
+      (Buffer.isBuffer(v) ? v : Buffer.from(JSON.stringify(v))).toString('base64url');
+    const input = `${b64({ alg: 'ML-DSA-44', typ: 'JWT', kid: KID })}.${b64({ sub: 'a' })}`;
+    const jwt = `${input}.${b64(sign(null, Buffer.from(input), privateKey))}`;
+    expect(diagnoseBearerToken(jwt, { keys: [] })).toBe('unsupported_alg');
+  });
+});
+
+describe('algorithm policy (SUBSTRATE_AUTH_ALGORITHMS)', () => {
+  it('names algorithm_not_accepted, and the detail names no kid', () => {
+    const { privatePem, publicPem } = keypair();
+    const cfg: AuthConfig = { ...cfgFor(publicPem), acceptedAlgorithms: new Set(['ML-DSA-65']) };
+    const token = mint(privatePem, validPayload());
+    expect(diagnoseBearerToken(token, cfg)).toBe('algorithm_not_accepted');
+    // Checked before any key is touched, so an unknown kid answers the same.
+    expect(diagnoseBearerToken(mint(privatePem, validPayload(), 'nobody@host'), cfg)).toBe(
+      'algorithm_not_accepted'
+    );
+    expect(rejectionDetail('algorithm_not_accepted')).toMatch(/does not accept/);
+    expect(rejectionDetail('algorithm_not_accepted')).not.toContain(KID);
   });
 });

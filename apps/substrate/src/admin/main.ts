@@ -11,6 +11,7 @@ import { oneLine } from '../terminal-text.js';
 import { ARGV_SPEC, validateArgv } from './argv.js';
 import { formatBootstrapOutput, parseBootstrapArgs, runBootstrap } from './commands/bootstrap.js';
 import { doctorCommand, formatDoctorReport } from './commands/doctor.js';
+import { keygenCommand } from './commands/keygen.js';
 import {
   formatListOutput,
   formatRemoteListOutput,
@@ -26,6 +27,7 @@ import {
   runRegister,
   runRegisterViaRoute
 } from './commands/register.js';
+import { rekeyCommand } from './commands/rekey.js';
 import { formatRevokeOutput, runRevoke } from './commands/revoke.js';
 import { formatRotateOutput, parseRotateArgs, runRotate } from './commands/rotate.js';
 import { formatUpdateOutput, parseUpdateArgs, runUpdate } from './commands/update.js';
@@ -91,7 +93,7 @@ export async function main(
     switch (command) {
       case 'bootstrap': {
         const parsed = parseBootstrapArgs(argv);
-        const result = await runBootstrap(env, parsed.wantsEncrypt);
+        const result = await runBootstrap(env, parsed.wantsEncrypt, undefined, parsed.algorithm);
         out(formatBootstrapOutput(result));
         return 0;
       }
@@ -191,7 +193,8 @@ export async function main(
           parsed.outPath,
           env,
           parsed.wantsEncrypt,
-          openDataset
+          openDataset,
+          parsed.algorithm
         );
         out(formatRotateOutput(result));
         return 0;
@@ -239,6 +242,10 @@ export async function main(
         out(formatUpdateOutput(result));
         return 0;
       }
+      case 'keygen':
+        return keygenCommand(argv, env, out);
+      case 'rekey':
+        return rekeyCommand(argv, env, out, undefined, errOut);
       case 'migrate-store':
         return migrateStoreCommand(argv.slice(1), env, out, errOut);
       case 'promote-fields': {

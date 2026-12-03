@@ -4,13 +4,15 @@ import { expandHome, readPublicKey } from '../src/keys/pubkey.js';
 
 type Pair = { publicKey: KeyObject; privateKey: KeyObject };
 
-const pub = (type: 'ed25519' | 'rsa' | 'ec', namedCurve = 'prime256v1') => {
+const pub = (type: 'ed25519' | 'rsa' | 'ec' | 'ml-dsa-65', namedCurve = 'prime256v1') => {
   const { publicKey, privateKey }: Pair =
-    type === 'rsa'
-      ? generateKeyPairSync('rsa', { modulusLength: 2048 })
-      : type === 'ec'
-        ? generateKeyPairSync('ec', { namedCurve })
-        : generateKeyPairSync('ed25519');
+    type === 'ml-dsa-65'
+      ? generateKeyPairSync('ml-dsa-65')
+      : type === 'rsa'
+        ? generateKeyPairSync('rsa', { modulusLength: 2048 })
+        : type === 'ec'
+          ? generateKeyPairSync('ec', { namedCurve })
+          : generateKeyPairSync('ed25519');
   return {
     pub: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     priv: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
@@ -36,6 +38,13 @@ describe('readPublicKey', () => {
       ok: true,
       algorithm: 'ES256'
     });
+  });
+  it('reads an ML-DSA public key as ML-DSA-65', () => {
+    expect(readPublicKey(pub('ml-dsa-65').pub)).toMatchObject({ ok: true, algorithm: 'ML-DSA-65' });
+  });
+  it('lists the four supported types when it refuses a curve', () => {
+    const r = readPublicKey(pub('ec', 'secp384r1').pub);
+    expect(r.ok === false && r.reason).toContain('ML-DSA-65, Ed25519, RSA or P-256');
   });
   it('fingerprints as the register route does', () => {
     const r = readPublicKey(pub('ed25519').pub);

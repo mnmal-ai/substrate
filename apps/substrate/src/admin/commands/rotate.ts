@@ -10,12 +10,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AUDIT_EVENT_TYPE, buildAuditRow, KEY_TYPE } from '@mnmal-ai/substrate-compose';
+import { DEFAULT_MINT_ALGORITHM, type MintableAlgorithm } from '@mnmal-ai/substrate-policy';
 import { validateArgv } from '../argv.js';
 import { type OpenDatasetFn, openPgDataset } from '../dataset.js';
 import type { AdminCliEnv } from '../env.js';
 import { AdminCliError } from '../errors.js';
 import {
   ACTOR_HINT,
+  algorithmFlag,
+  assertAlgorithmAccepted,
   base64Url,
   CLI_ACTOR_KID,
   forUpdate,
@@ -39,6 +42,7 @@ export interface RotateArgs {
   kid: string;
   outPath: string;
   wantsEncrypt: boolean;
+  algorithm: MintableAlgorithm;
 }
 
 export function parseRotateArgs(argv: ReadonlyArray<string>): RotateArgs {
@@ -60,6 +64,7 @@ function parseRotateArgsInner(argv: ReadonlyArray<string>): RotateArgs {
   let kid: string | undefined;
   let outPath: string | undefined;
   let wantsEncrypt = false;
+  let algorithm: MintableAlgorithm | undefined;
   for (let i = 0; i < rest.length; i++) {
     const tok = rest[i];
     // Narrowing: tsconfig has noUncheckedIndexedAccess so rest[i] is string|undefined
@@ -75,6 +80,12 @@ function parseRotateArgsInner(argv: ReadonlyArray<string>): RotateArgs {
         throw new AdminCliError('rotate: --out requires a path argument', 1);
       }
       outPath = val;
+      i += 1;
+    } else if (tok === '--algorithm') {
+      if (algorithm !== undefined) {
+        throw new AdminCliError('rotate: --algorithm specified more than once', 1);
+      }
+      algorithm = algorithmFlag('rotate', rest[i + 1]);
       i += 1;
     } else if (tok === '--encrypt') {
       if (wantsEncrypt) {
@@ -93,7 +104,7 @@ function parseRotateArgsInner(argv: ReadonlyArray<string>): RotateArgs {
   if (outPath === undefined || outPath.length === 0) {
     throw new AdminCliError('rotate requires --out <path>', 1);
   }
-  return { kid, outPath, wantsEncrypt };
+  return { kid, outPath, wantsEncrypt, algorithm: algorithm ?? DEFAULT_MINT_ALGORITHM };
 }
 
 export async function runRotate(
@@ -101,7 +112,8 @@ export async function runRotate(
   outPath: string,
   env: AdminCliEnv,
   wantsEncrypt = false,
-  openDataset: OpenDatasetFn = openPgDataset
+  openDataset: OpenDatasetFn = openPgDataset,
+  alg: MintableAlgorithm = DEFAULT_MINT_ALGORITHM
 ): Promise<RotateResult> {
   if (kid === undefined || kid.length === 0) {
     throw new AdminCliError('rotate requires a <kid> positional arg');
@@ -109,6 +121,7 @@ export async function runRotate(
   if (outPath === undefined || outPath.length === 0) {
     throw new AdminCliError('rotate requires --out <path>');
   }
+  assertAlgorithmAccepted(env, alg);
   // Refuse clobber BEFORE opening the dataset — same posture as bootstrap.
   if (existsSync(outPath)) {
     throw new AdminCliError(`--out path already exists: ${outPath} (move it aside and retry)`, 2);
@@ -116,7 +129,11 @@ export async function runRotate(
   // Mint the keypair BEFORE opening the dataset so a bad passphrase env
   // bails without a pg round-trip. `generateAdminKeypair` throws
   // AdminCliError(6) when --encrypt is set without SUBSTRATE_ADMIN_KEY_PASSPHRASE.
-  const { publicKeyPem, privateKeyPem, encrypted } = generateAdminKeypair(env, wantsEncrypt);
+  const { publicKeyPem, privateKeyPem, encrypted, algorithm } = generateAdminKeypair(
+    env,
+    wantsEncrypt,
+    alg
+  );
 
   // Persist the key BEFORE the transaction revokes the old one: a write that
   // fails after commit would leave the principal with no usable key.
@@ -153,19 +170,6 @@ export async function runRotate(
         throw new AdminCliError(`cannot rotate revoked Key ${kid}`, 4);
       }
       const preservedName = typeof existing.row.name === 'string' ? existing.row.name : '';
-      const preservedAlgorithm =
-        typeof existing.row.algorithm === 'string' ? existing.row.algorithm : 'EdDSA';
-      // Runtime guard: the keypair we mint is ed25519, so preserving a
-      // non-EdDSA algorithm string would write a row whose stored algorithm
-      // label contradicts its public key material. Refuse rather than silently
-      // drift — when the CLI grows RS256/ES256 support, this branch becomes
-      // an algorithm-aware generator dispatch.
-      if (preservedAlgorithm !== 'EdDSA') {
-        throw new AdminCliError(
-          `cannot rotate Key with algorithm '${preservedAlgorithm}' — only EdDSA is currently supported by the CLI`,
-          5
-        );
-      }
       const preservedNamespaces =
         typeof existing.row.namespaces === 'string' ? existing.row.namespaces : '';
       const preservedCapabilities =
@@ -187,11 +191,7 @@ export async function runRotate(
             id: newKid,
             kid: preservedKid, // principal survives rotation
             name: preservedName,
-            // Preserve the algorithm string so a future ES256/RS256 rotation
-            // doesn't silently coerce to EdDSA. The keypair IS EdDSA regardless,
-            // which is the one algorithm we currently support at the CLI
-            // seam — documented mismatch for a later upgrade.
-            algorithm: preservedAlgorithm,
+            algorithm, // the generated key's, so the label always matches its public key
             publicKey: publicKeyPem,
             namespaces: preservedNamespaces,
             capabilities: preservedCapabilities,

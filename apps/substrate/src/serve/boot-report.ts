@@ -8,7 +8,13 @@
 
 import type { CoordinatorPlugin, Dataset, KernelPlugin } from '@mnmal-ai/substrate-types';
 import type { Sql } from 'postgres';
-import { knobsBanner, listeningBanner, memoryStoreBanner, noPluginsBanner } from './banners.js';
+import {
+  knobsBanner,
+  listeningBanner,
+  memoryStoreBanner,
+  noPluginsBanner,
+  skippedFileKeysBanner
+} from './banners.js';
 import type { ParsedConfig } from './config.js';
 import { redactStoreSpec } from './wiring.js';
 
@@ -60,6 +66,7 @@ export function reportBoot(args: {
     const fileKeys = config.auth.keys.length;
     const source = fileKeys === 0 ? 'database-registered keys only' : `${fileKeys} file key(s)`;
     process.stdout.write(`auth: enabled, mode=${config.auth.mode ?? 'required'} (${source})\n`);
+    process.stdout.write(skippedFileKeysBanner(config.auth.skippedFileKeys));
     // Say the EFFECTIVE interval, not whether the variable was set — an
     // explicit value silently outlives a changed default.
     const reprime = config.keyReprimeIntervalMs;

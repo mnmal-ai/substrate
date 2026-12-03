@@ -28,6 +28,7 @@ export {
   reconcileIdentities,
   runDoctor
 } from './commands/doctor.js';
+export { keygenCommand } from './commands/keygen.js';
 export { type ListedKeyRow, parseListArgs, runList } from './commands/list.js';
 export {
   formatChecklist,
@@ -43,6 +44,7 @@ export {
   runRegister,
   runRegisterViaRoute
 } from './commands/register.js';
+export { rekeyCommand } from './commands/rekey.js';
 export { formatRevokeOutput, type RevokeResult, runRevoke } from './commands/revoke.js';
 export {
   formatRotateOutput,
@@ -76,7 +78,10 @@ export {
 export {
   type AdminKeyRow,
   BootstrapError,
+  generateAdminKeypair,
   listActiveAdminKeys,
-  readEd25519PublicKey
+  mintKeypair,
+  readPublicKey
 } from './keys.js';
 export { main } from './main.js';
+export { REKEY_EXIT_CODES } from './route.js';

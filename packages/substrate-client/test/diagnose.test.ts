@@ -304,6 +304,138 @@ describe('diagnose', () => {
     });
   });
 
+  describe('post-quantum', () => {
+    const key = (kid: string, algorithm: string, admin = false) => ({
+      kid,
+      namespaces: admin ? '_system:read+mutate+admin' : 'cortext',
+      capabilities: '',
+      algorithm,
+      revokedAt: null
+    });
+    const run = async (keys: unknown[], config: { status?: number; auth?: unknown } = {}) => {
+      mockHandlers(
+        http.get(`${B}/health`, () => HttpResponse.json({ version: '7.6.0' })),
+        http.get(`${B}/substrate/v1/onboard`, () =>
+          HttpResponse.json({ binary: { coordinators: [], virtualNamespaces: [] } })
+        ),
+        http.get(`${B}/substrate/v1/config`, () =>
+          config.status === undefined || config.status === 200
+            ? HttpResponse.json({ auth: config.auth })
+            : HttpResponse.json({}, { status: config.status })
+        ),
+        whoamiOf({ id: 'admin@Box', grants: { _system: ['read', 'mutate', 'admin'] } }),
+        http.post(`${B}/substrate/v1/query`, async ({ request }) => {
+          const k = Object.keys((await request.json()) as Record<string, unknown>)[0] as string;
+          return HttpResponse.json({
+            data: { [k]: k === '_system/Key' ? keys : [] },
+            _pagination: { [k]: { hasMore: false } }
+          });
+        })
+      );
+      const r = await diagnose({
+        baseUrl: B,
+        credential: { authorization: () => 'Bearer a', label: 'a' }
+      });
+      return r.checks.find((c) => c.name === 'post-quantum');
+    };
+    const both = { algorithms: ['EdDSA', 'ML-DSA-65'], skippedFileKeys: [] };
+    const withFile = (alg: string) => ({ ...both, fileKeys: [{ kid: 'f@Box', alg }] });
+
+    it('all post-quantum: ok', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true), key('b@Box', 'ML-DSA-65')], {
+        auth: both
+      });
+      expect(c).toMatchObject({ status: 'ok', detail: 'all 2 live keys are ML-DSA-65' });
+    });
+
+    it('counts admin keys: an Ed25519 admin is not post-quantum', async () => {
+      const c = await run([key('a@Box', 'EdDSA', true), key('b@Box', 'ML-DSA-65')], {
+        auth: both
+      });
+      expect(c?.status).toBe('ok');
+      expect(c?.detail).toContain('1 of 2 live keys are not post-quantum: a@Box;');
+      expect(c?.detail).toContain('substrate-admin rekey <kid> --pubkey <file>');
+    });
+
+    it('accepted and not post-quantum: ok, never no', async () => {
+      const c = await run([key('a@Box', 'EdDSA', true)], { auth: both });
+      expect(c?.status).toBe('ok');
+    });
+
+    it('a key outside the accepted list: no, with a fix', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true), key('b@Box', 'EdDSA')], {
+        auth: { algorithms: ['ML-DSA-65'], skippedFileKeys: [] }
+      });
+      expect(c).toMatchObject({ status: 'no', fix: 'rekey or revoke b@Box' });
+    });
+
+    it('a skipped file key and a locked row each get their own fix', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true), key('b@Box', 'EdDSA')], {
+        auth: {
+          algorithms: ['ML-DSA-65'],
+          skippedFileKeys: [{ index: 0, kid: 'f@Box', alg: 'RS256' }]
+        }
+      });
+      expect(c?.fix).toBe(
+        'rekey or revoke b@Box; replace or remove f@Box in SUBSTRATE_AUTH_KEY_REGISTRY'
+      );
+    });
+
+    it('a skipped file key: no', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true)], {
+        auth: {
+          algorithms: ['ML-DSA-65'],
+          skippedFileKeys: [{ index: 0, kid: 'f@Box', alg: 'RS256' }]
+        }
+      });
+      expect(c).toMatchObject({
+        status: 'no',
+        fix: 'replace or remove f@Box in SUBSTRATE_AUTH_KEY_REGISTRY'
+      });
+    });
+
+    it('config 403 still evaluates keys', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true)], { status: 403 });
+      expect(c?.status).toBe('ok');
+      expect(c?.detail).toBe(
+        'all 1 live keys are ML-DSA-65; accepted algorithms unknown: GET /config needs *:admin'
+      );
+    });
+
+    it('names a loaded EdDSA file key as not post-quantum', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true)], { auth: withFile('EdDSA') });
+      expect(c?.status).toBe('ok');
+      expect(c?.detail).toContain('1 of 2 keys are not post-quantum: f@Box (file key);');
+      expect(c?.detail).toContain('replace f@Box in SUBSTRATE_AUTH_KEY_REGISTRY');
+      expect(c?.detail).not.toContain('substrate-admin rekey');
+    });
+
+    it('is all-PQ only when file keys are too', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true)], { auth: withFile('ML-DSA-65') });
+      expect(c?.detail).toBe('all 2 keys are ML-DSA-65 (1 live row, 1 file key)');
+    });
+
+    it('a 5xx from config says unavailable, not no auth section', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true)], { status: 503 });
+      expect(c?.detail).toContain(
+        'accepted algorithms unknown: GET /config unavailable (HTTP 503)'
+      );
+    });
+
+    it('unavailable key list: skip', async () => {
+      mockHandlers(
+        ...healthy,
+        whoamiOf({ id: 'admin@Box', grants: { _system: ['read', 'mutate', 'admin'] } }),
+        http.post(`${B}/substrate/v1/query`, () => HttpResponse.json({ data: {} }))
+      );
+      const r = await diagnose({
+        baseUrl: B,
+        credential: { authorization: () => 'Bearer a', label: 'a' }
+      });
+      expect(status(r, 'post-quantum')).toBe('skip');
+    });
+  });
+
   it('DIAGNOSE_CHECKS lists every check diagnose can emit, in dependency order', () => {
     expect(DIAGNOSE_CHECKS).toEqual([
       'reachable',
@@ -314,6 +446,7 @@ describe('diagnose', () => {
       'admin-floor',
       'namespaces',
       'key-directory',
+      'post-quantum',
       'storage'
     ]);
   });

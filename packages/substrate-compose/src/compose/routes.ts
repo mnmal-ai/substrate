@@ -138,7 +138,10 @@ export async function registerCoreRoutes(args: CoreRoutesArgs): Promise<{
         // A catalog error never fails the probe; the field lines are left out.
         ...((await fieldWarnings?.().catch(() => [])) ?? [])
       ],
-      ...(poolStats !== undefined ? { pool: poolStats } : {})
+      ...(poolStats !== undefined ? { pool: poolStats } : {}),
+      ...(auth?.skippedFileKeys !== undefined
+        ? { skippedFileKeys: auth.skippedFileKeys.length }
+        : {})
     })
   );
   // Schema discovery and onboarding sit behind `read`, like /substrate/v1/query, and
@@ -306,7 +309,7 @@ export async function registerCoreRoutes(args: CoreRoutesArgs): Promise<{
     server.route(
       'GET',
       '/substrate/v1/config',
-      gate(adminStoreWide(configRouteHandler(configReport, storageReport)), 'admin')
+      gate(adminStoreWide(configRouteHandler(configReport, storageReport, auth)), 'admin')
     );
   }
   // A drop's edges can reach other namespaces; the routes ask about those here.
@@ -416,7 +419,10 @@ export async function registerCoreRoutes(args: CoreRoutesArgs): Promise<{
     'POST',
     '/substrate/v1/_system/register',
     registerRoute(substrateDataset, substrateKeyRegistry, rateLimiter, {
-      trustedProxies
+      trustedProxies,
+      ...(auth?.acceptedAlgorithms !== undefined
+        ? { acceptedAlgorithms: auth.acceptedAlgorithms }
+        : {})
     })
   );
   // Identity echo. Not behind `gate`, on purpose: an anonymous caller must get

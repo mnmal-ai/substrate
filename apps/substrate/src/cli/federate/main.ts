@@ -7,7 +7,9 @@
  */
 
 import { type Capability, kidProblem } from '@mnmal-ai/substrate-compose';
+import type { MintableAlgorithm } from '@mnmal-ai/substrate-policy';
 import { AdminCliError } from '../../admin/errors.js';
+import { algorithmFlag } from '../../admin/keys.js';
 import { formatCheckOutput, runCheck } from './check.js';
 import { parseDuration } from './duration.js';
 import { type EnrollArgs, formatEnrollOutput, runEnroll } from './enroll.js';
@@ -32,7 +34,7 @@ export const FEDERATE_USAGE = [
   '      --caps admin requires --allow-admin — the credential leaves this machine.',
   '      --kid names the key the redeemer gets; without it the callee picks a random one.',
   '',
-  '  join [--name <n>] [--key-out <path>]',
+  '  join [--name <n>] [--key-out <path>] [--algorithm <ml-dsa-65|ed25519>]',
   '      ON THE CALLER. Redeems the token in SUBSTRATE_JOIN_TOKEN and prints the config to paste.',
   '      A <token> positional still works but is visible in ps and shell history.',
   '',
@@ -198,6 +200,7 @@ export function parseJoinArgs(
   let token: string | undefined;
   let name: string | undefined;
   let keyOut: string | undefined;
+  let algorithm: MintableAlgorithm | undefined;
   for (let i = 0; i < rest.length; i++) {
     const tok = rest[i];
     if (tok === undefined) continue;
@@ -209,6 +212,11 @@ export function parseJoinArgs(
       if (keyOut !== undefined)
         throw new AdminCliError('join: --key-out specified more than once', 1);
       keyOut = takeValue(rest, i, 'join', '--key-out');
+      i += 1;
+    } else if (tok === '--algorithm') {
+      if (algorithm !== undefined)
+        throw new AdminCliError('join: --algorithm specified more than once', 1);
+      algorithm = algorithmFlag('join', takeValue(rest, i, 'join', '--algorithm'));
       i += 1;
     } else if (tok.startsWith('--')) {
       throw new AdminCliError(`join: unknown flag ${tok}`, 1);
@@ -230,7 +238,7 @@ export function parseJoinArgs(
   if (token === undefined || token.length === 0) {
     throw new AdminCliError('join requires a token: set SUBSTRATE_JOIN_TOKEN', 1);
   }
-  return { token, name, keyOut };
+  return { token, name, keyOut, ...(algorithm !== undefined ? { algorithm } : {}) };
 }
 
 export interface CheckArgs {

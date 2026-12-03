@@ -18,6 +18,7 @@
  *   - `revokedAt` / `consumedAt` / `consumedBy` are nullable scalars.
  */
 
+import { KEY_ROW_ALGORITHMS, type KeyRowAlgorithm } from '@mnmal-ai/substrate-policy';
 import { field } from '@mnmal-ai/substrate-sdk';
 import type { FieldDef, IndexDecl } from '@mnmal-ai/substrate-types';
 import { uuidFromName } from '../name-uuid.js';
@@ -29,7 +30,7 @@ export const KEY_FIELDS: Record<string, FieldDef> = {
   kid: field.string(),
   // `name` is human-readable; not the lookup key.
   name: field.string(),
-  // Only asymmetric algs in the dataset. 'EdDSA' | 'RS256' | 'ES256'.
+  // Only asymmetric algs in the dataset: 'ML-DSA-65' | 'EdDSA' | 'RS256' | 'ES256'.
   algorithm: field.string(),
   // PEM blob — multi-line, never filtered. indexed:false avoids pg btree bloat.
   publicKey: field.string({ indexed: false }),
@@ -285,6 +286,7 @@ export type AuditEventKind =
   | 'key_created'
   | 'key_revoked'
   | 'key_rotated'
+  | 'key_rekeyed'
   | 'key_registered'
   | 'key_authority_updated'
   | 'invite_created'
@@ -304,6 +306,7 @@ export const AUDIT_EVENT_KINDS: ReadonlySet<AuditEventKind> = new Set<AuditEvent
   'key_created',
   'key_revoked',
   'key_rotated',
+  'key_rekeyed',
   'key_registered',
   'key_authority_updated',
   'invite_created',
@@ -319,14 +322,10 @@ export const AUDIT_EVENT_KINDS: ReadonlySet<AuditEventKind> = new Set<AuditEvent
   'field_promotion_failed'
 ]);
 
-/** Subset of `JwtAlg` the dataset accepts. HS256 is rejected at write-time. */
-export type KeyAlgorithm = 'EdDSA' | 'RS256' | 'ES256';
+/** Algorithms a `Key` row may carry. HS256 is rejected at write-time. */
+export type KeyAlgorithm = KeyRowAlgorithm;
 
-export const KEY_ALGORITHMS: ReadonlySet<KeyAlgorithm> = new Set<KeyAlgorithm>([
-  'EdDSA',
-  'RS256',
-  'ES256'
-]);
+export const KEY_ALGORITHMS: ReadonlySet<KeyAlgorithm> = new Set(KEY_ROW_ALGORITHMS);
 
 export function isKeyAlgorithm(v: unknown): v is KeyAlgorithm {
   return typeof v === 'string' && KEY_ALGORITHMS.has(v as KeyAlgorithm);

@@ -200,6 +200,30 @@ describe('client.admin.update / revoke', () => {
     expect(out.revokedAt).toBe('2026-10-06T00:00:00.000Z');
   });
 
+  it('rekey sends PATCH with kid and publicKey', async () => {
+    let body: unknown;
+    mockHandlers(
+      http.patch(`${E}/substrate/v1/_system/keys`, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({
+          kid: 'a',
+          rekeyed: true,
+          algorithm: 'ML-DSA-65',
+          fingerprint: 'sha256:abcdefgh'
+        });
+      })
+    );
+    const pem = '-----BEGIN PUBLIC KEY-----\nexample\n-----END PUBLIC KEY-----\n';
+    const out = await new SubstrateClient({ endpoint: E, token: 't' }).admin.rekey('a', pem);
+    expect(body).toEqual({ kid: 'a', publicKey: pem });
+    expect(out).toEqual({
+      kid: 'a',
+      rekeyed: true,
+      algorithm: 'ML-DSA-65',
+      fingerprint: 'sha256:abcdefgh'
+    });
+  });
+
   it('revoking the last admin key is a 409 with code last_active_admin', async () => {
     mockHandlers(
       http.patch(`${E}/substrate/v1/_system/keys`, () =>

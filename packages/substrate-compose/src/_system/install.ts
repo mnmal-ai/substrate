@@ -18,12 +18,14 @@
  * check once a frame lands, but the policy copy makes `_system` safe against
  * any future resolver-direct call path.
  *
- * HS256 rejection: `createKey` and `updateKey`
- * fail fast with a `ResolverFrameError('hmac_not_allowed', ...)` when
- * `params.algorithm` is anything other than 'EdDSA' | 'RS256' | 'ES256'. The
- * engine catches this class and surfaces it as an envelope error with
- * `code: 'hmac_not_allowed'` (HTTP 200, `envelope.errors`), rather than the
- * generic `resolver_error` a plain Error would produce. Done in a resolver
+ * Algorithm guard: `createKey` and `updateKey` fail fast with a
+ * `ResolverFrameError` when `params.algorithm` is missing or unknown
+ * (`unsupported_algorithm`), is HS256 (`hmac_not_allowed`), is outside the
+ * deployment's accepted set (`algorithm_not_accepted`), or does not match the
+ * PEM (`algorithm_key_mismatch`); a private-key PEM is `invalid_public_key` and
+ * an RSA key under 2048 bits is `weak_public_key`. The engine surfaces each as
+ * an envelope error with that `code` (HTTP 200, `envelope.errors`), rather than
+ * the generic `resolver_error` a plain Error would produce. Done in a resolver
  * pre-write rather than a policy because the check is value-dependent
  * (algorithm is a param on the frame, not a property of the identity) and
  * the client deserves a dedicated code to branch on.
@@ -31,11 +33,17 @@
 
 import { ResolverFrameError } from '@mnmal-ai/substrate-core';
 import {
+  algorithmOfKey,
   and,
   decodeList,
   denyVerbs,
   grantEntryError,
   isActiveAdminKeyRow,
+  isKeyRowAlgorithm,
+  type JwtAlgorithm,
+  KEY_ROW_ALGORITHMS,
+  keyFingerprint,
+  keyMatchesAlgorithm,
   or,
   requireCapability,
   requireNamespace
@@ -56,7 +64,7 @@ import type {
 import { createKeyedMutex } from '@mnmal-ai/substrate-types';
 import type { StoreProfileName } from '../advisor/profiles.js';
 import { type CreateKeyRegistryOptions, createKeyRegistry, type KeyRegistry } from './registry.js';
-import { grantProblem, kidProblem } from './routes/shared.js';
+import { grantProblem, kidProblem, MIN_RSA_MODULUS_BITS, readPublicKey } from './routes/shared.js';
 import {
   ADVISOR_STATE_FIELDS,
   ADVISOR_STATE_TYPE,
@@ -69,7 +77,6 @@ import {
   INDEX_RECOMMENDATION_TYPE,
   INVITE_FIELDS,
   INVITE_TYPE,
-  KEY_ALGORITHMS,
   KEY_FIELDS,
   KEY_INDEXES,
   KEY_TYPE,
@@ -106,6 +113,8 @@ export interface InstallSystemNamespaceOptions {
   reprimeIntervalMs?: number;
   /** Seeds the `StoreProfile` row when it does not exist yet. Default `personal`. */
   storeProfile?: StoreProfileName;
+  /** Algorithms a `Key` write may carry. Omitted: every key-row algorithm. */
+  acceptedAlgorithms?: ReadonlySet<JwtAlgorithm>;
 }
 
 export interface InstalledSystemNamespace {
@@ -397,27 +406,62 @@ function assertRevokedAtNotFuture(params: ResolverArgs['params']): void {
 }
 
 /**
- * Throws a `ResolverFrameError` with
- * `code: 'hmac_not_allowed'` on HS256 / missing algorithm / unknown algorithm
- * so the engine surfaces a structured envelope error instead of persisting an
- * unverifiable key row. Runs inside the autoCRUD resolver's tx, so the throw
- * rolls back any partial writes for the enclosing frame.
+ * Refuses a `Key` write whose algorithm is missing, unknown, symmetric, outside
+ * the deployment's accepted set, or does not match the PEM's key type. Runs
+ * inside the autoCRUD resolver's tx, so the throw rolls back the frame.
  */
-function assertAllowedAlgorithm(params: ResolverArgs['params']): void {
+function assertAllowedAlgorithm(
+  params: ResolverArgs['params'],
+  acceptedAlgorithms: ReadonlySet<JwtAlgorithm> | undefined
+): void {
   const algorithm = params?.algorithm;
-  if (typeof algorithm !== 'string') {
+  const allowed = [...KEY_ROW_ALGORITHMS];
+  if (algorithm === 'HS256') {
     throw new ResolverFrameError(
       'hmac_not_allowed',
-      `Key: params.algorithm is required and must be one of ${[...KEY_ALGORITHMS].join(', ')}`,
-      { field: 'algorithm', allowed: [...KEY_ALGORITHMS] }
+      `Key: symmetric algorithms (HS256) are rejected at the store boundary; use ${allowed.join(' | ')}`,
+      { field: 'algorithm', supplied: algorithm, allowed }
     );
   }
-  if (!KEY_ALGORITHMS.has(algorithm as never)) {
+  if (!isKeyRowAlgorithm(algorithm)) {
     throw new ResolverFrameError(
-      'hmac_not_allowed',
-      `Key: algorithm '${algorithm}' is not supported — symmetric algs (e.g. HS256) are rejected at the store boundary; use 'EdDSA' | 'RS256' | 'ES256'`,
-      { field: 'algorithm', supplied: algorithm, allowed: [...KEY_ALGORITHMS] }
+      'unsupported_algorithm',
+      `Key: params.algorithm is required and must be one of ${allowed.join(', ')}`,
+      { field: 'algorithm', supplied: algorithm, allowed }
     );
+  }
+  if (acceptedAlgorithms !== undefined && !acceptedAlgorithms.has(algorithm)) {
+    throw new ResolverFrameError(
+      'algorithm_not_accepted',
+      `Key: algorithm '${algorithm}' is outside this deployment's accepted set (${[...acceptedAlgorithms].join(', ')})`,
+      { field: 'algorithm', supplied: algorithm, accepted: [...acceptedAlgorithms] }
+    );
+  }
+  const pem = params?.publicKey;
+  if (typeof pem === 'string') {
+    const key = readPublicKey(pem);
+    if (key === null) {
+      throw new ResolverFrameError(
+        'invalid_public_key',
+        'Key: publicKey is not a readable public-key PEM (a private key is refused)',
+        { field: 'publicKey' }
+      );
+    }
+    const bits = key.asymmetricKeyDetails?.modulusLength;
+    if (key.asymmetricKeyType === 'rsa' && (bits ?? 0) < MIN_RSA_MODULUS_BITS) {
+      throw new ResolverFrameError(
+        'weak_public_key',
+        `Key: RSA publicKey is ${bits ?? 'unknown'} bits; at least ${MIN_RSA_MODULUS_BITS} are required`,
+        { field: 'publicKey' }
+      );
+    }
+    if (!keyMatchesAlgorithm(algorithm, key)) {
+      throw new ResolverFrameError(
+        'algorithm_key_mismatch',
+        `Key: publicKey is ${key.asymmetricKeyType ?? 'unknown'}, which does not match algorithm '${algorithm}'`,
+        { field: 'algorithm', supplied: algorithm }
+      );
+    }
   }
 }
 
@@ -519,10 +563,92 @@ export async function installSystemNamespace(
   const isLive = (row: Row | undefined): boolean =>
     row !== undefined && row.revokedAt == null && row._deletedAt == null;
 
+  /**
+   * `updateKey { id, publicKey, algorithm? }`: replaces a live key's material,
+   * keeping its kid and grant. The target is revoked BEFORE the new row is
+   * inserted, because the live-kid unique index is checked per statement.
+   * Runs under the key-write lock, in the frame's transaction.
+   */
+  const rekey = async (
+    ctx: RequestContext,
+    args: ResolverArgs,
+    base: AutoCrudResolver
+  ): Promise<Row> => {
+    const params = args.params ?? {};
+    const extra = Object.keys(params).filter(
+      (k) => params[k] !== undefined && k !== 'id' && k !== 'publicKey' && k !== 'algorithm'
+    );
+    if (extra.length > 0) {
+      throw new ResolverFrameError(
+        'rekey_exclusive',
+        `Key: a re-key changes only publicKey and algorithm; send ${extra.join(', ')} in a separate update`,
+        { fields: extra }
+      );
+    }
+    const rows = await keysFor(args);
+    const target = rows.find((r) => r.id === params.id);
+    if (target === undefined || !isLive(target)) {
+      throw new ResolverFrameError(
+        'key_not_live',
+        `Key: '${String(params.id)}' is not a live key; only a live key can be re-keyed`
+      );
+    }
+    const pem = params.publicKey;
+    const key = typeof pem === 'string' ? readPublicKey(pem) : null;
+    if (typeof pem !== 'string' || key === null) {
+      throw new ResolverFrameError(
+        'invalid_public_key',
+        'Key: publicKey is not a readable public-key PEM (a private key is refused)',
+        { field: 'publicKey' }
+      );
+    }
+    // From the NEW key: the stored algorithm describes the key being replaced.
+    const algorithm = params.algorithm ?? algorithmOfKey(key);
+    assertAllowedAlgorithm({ algorithm, publicKey: pem }, opts.acceptedAlgorithms);
+
+    // The target's own fields carry over; server-managed `_` fields are the new row's own.
+    const { id: _id, publicKey: oldPem, algorithm: oldAlgorithm, revokedAt: _r, ...rest } = target;
+    const kept = Object.fromEntries(Object.entries(rest).filter(([k]) => !k.startsWith('_')));
+    const next: WriteRow = { ...kept, algorithm, publicKey: pem, revokedAt: null };
+    assertAdminSurvives(rows, target.id, next as Row);
+    const actorKid = resolveActorKid(ctx);
+
+    await base(ctx, { ...args, params: { id: target.id, revokedAt: ctx.now.toISOString() } });
+    const ds = args.dataset ?? opts.dataset;
+    const written = await ds.write(KEY_TYPE, [next], {
+      identity: resolveIdentity(ctx),
+      now: ctx.now
+    });
+    const row = written.rows[0] ?? { ...next, id: written.ids[0] };
+    args.onWrite?.({
+      ns: ds.namespace,
+      type: KEY_TYPE,
+      id: row.id as Row['id'],
+      operation: 'create',
+      row: row as Row
+    });
+    const kid = String(target.kid);
+    await emitAuditInTx(ctx, args, {
+      actorKid,
+      kind: 'key_rekeyed',
+      targetKid: kid,
+      clientIp: ctx.clientIp,
+      details: {
+        oldAlgorithm,
+        newAlgorithm: algorithm,
+        oldFingerprint: typeof oldPem === 'string' ? keyFingerprint(oldPem) : null,
+        newFingerprint: keyFingerprint(pem)
+      },
+      now: ctx.now
+    });
+    syncKid(args, kid, () => installFromResult(keyRegistry, row, kid, opts.onWarn));
+    return row as Row;
+  };
+
   const keyInterceptors: Record<string, (base: AutoCrudResolver) => AutoCrudResolver> = {
     createKey: (base) =>
       lockedKeyWrite(async (ctx: RequestContext, args: ResolverArgs) => {
-        assertAllowedAlgorithm(args.params);
+        assertAllowedAlgorithm(args.params, opts.acceptedAlgorithms);
         assertGrantParses(args.params ?? {});
         assertRevokedAtNotFuture(args.params);
         // Checked under the lock, so of two concurrent registrations of one kid
@@ -559,18 +685,21 @@ export async function installSystemNamespace(
       }),
     updateKey: (base) =>
       lockedKeyWrite(async (ctx: RequestContext, args: ResolverArgs) => {
+        if (args.params?.publicKey !== undefined) return rekey(ctx, args, base);
         if (args.params?.kid !== undefined) {
           throw new Error('Key.kid is immutable; rotate or re-register instead of changing kid');
-        }
-        // Only enforce algorithm if the update touches it — otherwise a revoke
-        // (which only sets `revokedAt`) shouldn't fail on a missing algorithm.
-        if (args.params?.algorithm !== undefined) {
-          assertAllowedAlgorithm(args.params);
         }
         assertRevokedAtNotFuture(args.params);
         const params = args.params ?? {};
         const rows = await keysFor(args);
         const target = rows.find((r) => r.id === params.id);
+        // Only enforce algorithm if the update touches it — a revoke (which only
+        // sets `revokedAt`) must never fail on the algorithm policy. The merged
+        // row is checked, so an algorithm-only change is matched against the
+        // stored key. A new `publicKey` is a re-key, handled above.
+        if (params.algorithm !== undefined) {
+          assertAllowedAlgorithm({ ...target, ...params }, opts.acceptedAlgorithms);
+        }
         if (target !== undefined) {
           const next = { ...target, ...params } as Row;
           // Only a grant the caller supplies is checked: a stored grant that no

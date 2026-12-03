@@ -17,12 +17,14 @@
 
 import { generateKeyPairSync, type KeyObject } from 'node:crypto';
 import {
+  AUDIT_EVENT_TYPE,
   type AuthConfig,
   type ComposeResult,
   compose,
   createKeyRegistry,
   encodeList,
   INVITE_TYPE,
+  isActiveAdminKeyRow,
   KEY_TYPE,
   type KeyAlgorithm,
   SYSTEM_NAMESPACE,
@@ -30,6 +32,7 @@ import {
   signHs256
 } from '@mnmal-ai/substrate-compose';
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
+import { keyFingerprint } from '@mnmal-ai/substrate-policy';
 import { MemorySubstrateServer } from '@mnmal-ai/substrate-server-memory';
 import type {
   Dataset,
@@ -40,6 +43,7 @@ import type {
 } from '@mnmal-ai/substrate-types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fixturePlugin } from './_fixtures/fixture-plugin.js';
+import { WEAK_RSA_PUBLIC_PEM } from './fixtures/weak-rsa.js';
 
 const ADMIN_CAP = 'admin';
 const SECRET = 'dispatch-a-secret';
@@ -73,12 +77,20 @@ interface ServerCtx {
   substrateDataset: MemoryDataset;
 }
 
-async function mkServer(overrides: { adminCapability?: string } = {}): Promise<ServerCtx> {
+async function mkServer(
+  overrides: {
+    adminCapability?: string;
+    acceptedAlgorithms?: AuthConfig['acceptedAlgorithms'];
+  } = {}
+): Promise<ServerCtx> {
   const server = new MemorySubstrateServer();
   const dataset = new MemoryDataset({ namespace: 'default' });
   const substrateDataset = new MemoryDataset({ namespace: SYSTEM_NAMESPACE });
   const cfg: AuthConfig = { ...authCfg };
   if (overrides.adminCapability !== undefined) cfg.adminCapability = overrides.adminCapability;
+  if (overrides.acceptedAlgorithms !== undefined) {
+    cfg.acceptedAlgorithms = overrides.acceptedAlgorithms;
+  }
   const composed = await compose({
     systemActor: 'test',
     server,
@@ -333,6 +345,245 @@ describe('apps/substrate § _system namespace — admin-gated writes', () => {
     // And nothing persisted.
     const readRes = await ctx.substrateDataset.read(KEY_TYPE, { id: 'hs-key' });
     expect(readRes.rows).toHaveLength(0);
+  });
+
+  describe('algorithm guard', () => {
+    const pemOf = (k: KeyObject): string => k.export({ type: 'spki', format: 'pem' }).toString();
+    const createKey = (
+      ctx: ServerCtx,
+      kid: string,
+      algorithm: string,
+      publicKey: string
+    ): Promise<SubstrateResponse> =>
+      runMutate(ctx, adminToken(), {
+        [`${SYSTEM_NAMESPACE}/createKey`]: {
+          params: {
+            id: kid,
+            kid,
+            name: kid,
+            algorithm,
+            publicKey,
+            namespaces: encodeList(['default']),
+            capabilities: encodeList(['read'])
+          },
+          fields: { id: true }
+        }
+      });
+    const errorCode = (res: SubstrateResponse): string | undefined =>
+      (jsonBody<PackEnvelope>(res).errors ?? []).find(
+        (e) => e.path?.[0] === `${SYSTEM_NAMESPACE}/createKey`
+      )?.code;
+
+    it('createKey accepts an ML-DSA-65 row and the registry serves it', async () => {
+      ctx = await mkServer();
+      const { publicKey } = generateKeyPairSync('ml-dsa-65');
+      const res = await createKey(ctx, 'pq-key', 'ML-DSA-65', pemOf(publicKey));
+      expect(errorCode(res)).toBeUndefined();
+      expect(ctx.composed.keyRegistry?.lookup('pq-key')?.algorithm).toBe('ML-DSA-65');
+    });
+
+    it('createKey refuses an EdDSA row holding an ML-DSA key', async () => {
+      ctx = await mkServer();
+      const { publicKey } = generateKeyPairSync('ml-dsa-65');
+      const res = await createKey(ctx, 'bad-key', 'EdDSA', pemOf(publicKey));
+      expect(errorCode(res)).toBe('algorithm_key_mismatch');
+    });
+
+    it('createKey refuses ML-DSA-44 as unsupported and HS256 as hmac_not_allowed', async () => {
+      ctx = await mkServer();
+      const { publicKey } = generateKeyPairSync('ml-dsa-65');
+      expect(errorCode(await createKey(ctx, 'k44', 'ML-DSA-44', pemOf(publicKey)))).toBe(
+        'unsupported_algorithm'
+      );
+      expect(errorCode(await createKey(ctx, 'k-hs', 'HS256', pemOf(publicKey)))).toBe(
+        'hmac_not_allowed'
+      );
+    });
+
+    it('createKey refuses a 1024-bit RSA key as weak_public_key', async () => {
+      ctx = await mkServer();
+      expect(errorCode(await createKey(ctx, 'weak-rsa', 'RS256', WEAK_RSA_PUBLIC_PEM))).toBe(
+        'weak_public_key'
+      );
+      const { rows } = await ctx.substrateDataset.read(KEY_TYPE, { id: 'weak-rsa' });
+      expect(rows).toHaveLength(0);
+    });
+
+    it('createKey refuses a private-key PEM', async () => {
+      ctx = await mkServer();
+      const { privateKey } = generateKeyPairSync('ed25519');
+      const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+      expect(errorCode(await createKey(ctx, 'k-priv', 'EdDSA', pem))).toBe('invalid_public_key');
+    });
+
+    it('updateKey refuses an algorithm-only change that no longer matches the stored key', async () => {
+      ctx = await mkServer();
+      const { publicKey } = generateKeyPairSync('ml-dsa-65');
+      await createKey(ctx, 'pq-upd', 'ML-DSA-65', pemOf(publicKey));
+      const res = await runMutate(ctx, adminToken(), {
+        [`${SYSTEM_NAMESPACE}/updateKey`]: {
+          params: { id: 'pq-upd', algorithm: 'EdDSA' },
+          fields: { id: true }
+        }
+      });
+      const err = (jsonBody<PackEnvelope>(res).errors ?? []).find(
+        (e) => e.path?.[0] === `${SYSTEM_NAMESPACE}/updateKey`
+      );
+      expect(err?.code).toBe('algorithm_key_mismatch');
+      const { rows } = await ctx.substrateDataset.read(KEY_TYPE, { id: 'pq-upd' });
+      expect(rows[0]?.algorithm).toBe('ML-DSA-65');
+    });
+
+    it('under an ML-DSA-65-only policy EdDSA is refused but a live EdDSA row can be revoked', async () => {
+      // HS256 stays accepted: the test's own admin token is signed with the file secret.
+      ctx = await mkServer({ acceptedAlgorithms: new Set(['ML-DSA-65', 'HS256']) });
+      const ed = generateKeyPairSync('ed25519').publicKey;
+      expect(errorCode(await createKey(ctx, 'ed-new', 'EdDSA', pemOf(ed)))).toBe(
+        'algorithm_not_accepted'
+      );
+      await ctx.substrateDataset.write(KEY_TYPE, [
+        {
+          id: 'ed-old',
+          kid: 'ed-old',
+          name: 'ed-old',
+          algorithm: 'EdDSA',
+          publicKey: pemOf(ed),
+          namespaces: 'default',
+          capabilities: 'read',
+          revokedAt: null
+        }
+      ]);
+      const res = await runMutate(ctx, adminToken(), {
+        [`${SYSTEM_NAMESPACE}/updateKey`]: {
+          params: { id: 'ed-old', revokedAt: new Date(Date.now() - 1000).toISOString() },
+          fields: { id: true }
+        }
+      });
+      const errs = jsonBody<PackEnvelope>(res).errors ?? [];
+      expect(errs).toEqual([]);
+      const { rows } = await ctx.substrateDataset.read(KEY_TYPE, { id: 'ed-old' });
+      expect(rows[0]?.revokedAt).toBeTruthy();
+    });
+  });
+
+  describe('re-key in place', () => {
+    const KID = 'rekey-agent@ExampleHost';
+    const pemOf = (k: KeyObject): string => k.export({ type: 'spki', format: 'pem' }).toString();
+    const edPem = pemOf(generateKeyPairSync('ed25519').publicKey);
+    const mlPem = pemOf(generateKeyPairSync('ml-dsa-65').publicKey);
+
+    const seed = (c: ServerCtx, row: Record<string, unknown> = {}) =>
+      c.substrateDataset.write(KEY_TYPE, [
+        {
+          id: 'rk-old',
+          kid: KID,
+          name: 'rekey agent',
+          algorithm: 'EdDSA',
+          publicKey: edPem,
+          namespaces: encodeList(['default']),
+          capabilities: encodeList(['read']),
+          revokedAt: null,
+          ...row
+        }
+      ]);
+    const rekey = async (c: ServerCtx, params: Record<string, unknown>) => {
+      const res = await runMutate(c, adminToken(), {
+        [`${SYSTEM_NAMESPACE}/updateKey`]: { params, fields: { id: true } }
+      });
+      return (jsonBody<PackEnvelope>(res).errors ?? []).find(
+        (e) => e.path?.[0] === `${SYSTEM_NAMESPACE}/updateKey`
+      )?.code;
+    };
+    const kidRows = async (c: ServerCtx) =>
+      (await c.substrateDataset.read(KEY_TYPE, { where: { kid: { eq: KID } } })).rows;
+
+    it('re-keys a live EdDSA kid to ML-DSA-65', async () => {
+      ctx = await mkServer();
+      await seed(ctx);
+      expect(await rekey(ctx, { id: 'rk-old', publicKey: mlPem })).toBeUndefined();
+
+      const rows = await kidRows(ctx);
+      const live = rows.filter((r) => r.revokedAt == null);
+      expect(live).toHaveLength(1);
+      expect(live[0]).toMatchObject({
+        kid: KID,
+        name: 'rekey agent',
+        namespaces: 'default',
+        capabilities: 'read',
+        algorithm: 'ML-DSA-65',
+        publicKey: mlPem
+      });
+      expect(live[0]?.id).not.toBe('rk-old');
+      expect(rows.find((r) => r.id === 'rk-old')?.revokedAt).toBeTruthy();
+      expect(ctx.composed.keyRegistry?.lookup(KID)?.algorithm).toBe('ML-DSA-65');
+
+      const audit = (await ctx.substrateDataset.read(AUDIT_EVENT_TYPE, {})).rows.filter(
+        (r) => r.kind === 'key_rekeyed'
+      );
+      expect(audit).toHaveLength(1);
+      expect(audit[0]?.targetKid).toBe(KID);
+      expect(audit[0]?.details).toEqual({
+        oldAlgorithm: 'EdDSA',
+        newAlgorithm: 'ML-DSA-65',
+        oldFingerprint: keyFingerprint(edPem),
+        newFingerprint: keyFingerprint(mlPem)
+      });
+    });
+
+    it('re-keys the only admin key', async () => {
+      ctx = await mkServer();
+      await seed(ctx, {
+        namespaces: encodeList(['*']),
+        capabilities: encodeList([ADMIN_CAP, 'read', 'mutate'])
+      });
+      expect(await rekey(ctx, { id: 'rk-old', publicKey: mlPem })).toBeUndefined();
+
+      const all = (await ctx.substrateDataset.read(KEY_TYPE, {})).rows;
+      const admins = all.filter((r) => isActiveAdminKeyRow(r, ADMIN_CAP));
+      expect(admins.map((r) => [r.kid, r.algorithm])).toEqual([[KID, 'ML-DSA-65']]);
+      expect(ctx.composed.keyRegistry?.lookup(KID)?.capabilities).toContain(ADMIN_CAP);
+    });
+
+    it('refuses a revoked kid with key_not_live', async () => {
+      ctx = await mkServer();
+      await seed(ctx, { revokedAt: new Date(Date.now() - 1000).toISOString() });
+      expect(await rekey(ctx, { id: 'rk-old', publicKey: mlPem })).toBe('key_not_live');
+      expect(await kidRows(ctx)).toHaveLength(1);
+    });
+
+    it('refuses a private-key PEM as invalid_public_key and writes nothing', async () => {
+      ctx = await mkServer();
+      await seed(ctx);
+      const privatePem = generateKeyPairSync('ml-dsa-65')
+        .privateKey.export({ type: 'pkcs8', format: 'pem' })
+        .toString();
+      expect(await rekey(ctx, { id: 'rk-old', publicKey: privatePem })).toBe('invalid_public_key');
+      const rows = await kidRows(ctx);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ publicKey: edPem, algorithm: 'EdDSA', revokedAt: null });
+    });
+
+    it('refuses a 1024-bit RSA key as weak_public_key on a re-key', async () => {
+      ctx = await mkServer();
+      await seed(ctx);
+      expect(await rekey(ctx, { id: 'rk-old', publicKey: WEAK_RSA_PUBLIC_PEM })).toBe(
+        'weak_public_key'
+      );
+      const rows = await kidRows(ctx);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ publicKey: edPem, revokedAt: null });
+    });
+
+    it('refuses publicKey with namespaces with rekey_exclusive', async () => {
+      ctx = await mkServer();
+      await seed(ctx);
+      expect(
+        await rekey(ctx, { id: 'rk-old', publicKey: mlPem, namespaces: encodeList(['*']) })
+      ).toBe('rekey_exclusive');
+      const rows = await kidRows(ctx);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ publicKey: edPem, namespaces: 'default', revokedAt: null });
+    });
   });
 });
 

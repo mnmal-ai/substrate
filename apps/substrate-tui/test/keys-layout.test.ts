@@ -24,7 +24,7 @@ const row = (
   ({
     kid,
     name: `${kid} key`,
-    algorithm: 'ed25519',
+    algorithm: 'ML-DSA-65',
     namespaces,
     capabilities,
     revokedAt
@@ -50,6 +50,20 @@ describe('keys layout', () => {
       'revoked-band',
       'revoked'
     ]);
+  });
+
+  it('list marks a live EdDSA row not post-quantum and leaves an ML-DSA row and a revoked EdDSA row unmarked', () => {
+    const rows = [
+      { ...row('a@H', 'x:read'), algorithm: 'EdDSA' },
+      { ...row('m@H', 'x:read'), algorithm: 'ML-DSA-65' },
+      { ...row('r@H', 'x:read', '', '2026-10-01T00:00:00Z'), algorithm: 'EdDSA' }
+    ];
+    const keys = listLines(rows, 80).filter((l) => l.row !== undefined && l.kind !== 'band');
+    const by = (i: number) => keys.find((l) => l.row === i) as ListLine;
+    expect(texts(by(0))).toContain('not PQ');
+    expect(by(0).parts.find((p) => p.text.includes('not PQ'))).toMatchObject({ tone: 'dim' });
+    expect(texts(by(1))).not.toContain('not PQ');
+    expect(texts(by(2))).not.toContain('not PQ');
   });
 
   it('splits a kid at its last @, and a kid with none has no host', () => {

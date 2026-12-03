@@ -1,5 +1,5 @@
 /**
- * PATCH /substrate/v1/_system/keys — revoke or re-grant a LIVE key, through the engine.
+ * PATCH /substrate/v1/_system/keys — revoke, re-grant or re-key a LIVE key, through the engine.
  *
  * Dispatching through `engine.mutate` is the whole point: the registry
  * interceptor fires and `lookup` reflects the change on the very next request.
@@ -17,13 +17,22 @@ import {
   checkUpdatable,
   decodeList,
   encodeList,
-  isActiveAdminKeyRow
+  isActiveAdminKeyRow,
+  keyFingerprint
 } from '@mnmal-ai/substrate-policy';
 import type { HttpHandler, Row } from '@mnmal-ai/substrate-types';
 import { buildContext, jsonResponse, refusalStatus } from '../../routes/helpers.js';
 import { type IdentityDirectoryConfig, KEY_TYPE, SYSTEM_NAMESPACE } from '../types.js';
 import { parseDirectoryFrame } from './keys.js';
-import { type KeysRouteOptions, parseBody, refuseUnhosted, unhostedNamespaces } from './shared.js';
+import {
+  badRequest,
+  type KeysRouteOptions,
+  parseBody,
+  parsePublicKeyInfo,
+  refuseUnhosted,
+  unhostedNamespaces,
+  weakKeyResponse
+} from './shared.js';
 
 /** What a revoke did to the kid's directory row. */
 type DirectoryOutcome =
@@ -98,6 +107,28 @@ export function keyPatchRoute(engine: Engine, opts: KeysRouteOptions): HttpHandl
     if (typeof kid !== 'string' || kid.length === 0) {
       return jsonResponse(400, { code: 'invalid_kid', message: 'kid must be a non-empty string' });
     }
+    // A `publicKey` makes this a re-key: the kid keeps its grant and gets new key material.
+    const rekey = b.publicKey !== undefined;
+    if (rekey) {
+      const clash = ['revoke', 'name', 'namespaces', 'capabilities'].filter(
+        (k) => b[k] !== undefined
+      );
+      if (clash.length > 0) {
+        return jsonResponse(400, {
+          code: 'rekey_exclusive',
+          message: `a re-key changes only the key; send ${clash.join(', ')} in a separate PATCH`
+        });
+      }
+      const info = typeof b.publicKey === 'string' ? parsePublicKeyInfo(b.publicKey) : null;
+      if (info === null) {
+        return badRequest(
+          'invalid_public_key',
+          'publicKey is not a readable asymmetric public-key PEM — if you pasted a PRIVATE key, it is now in your shell history: rotate it'
+        );
+      }
+      const weak = weakKeyResponse(info);
+      if (weak !== null) return weak;
+    }
     const revoke = b.revoke === true;
     const adminCapability = opts.adminCapability ?? 'admin';
     const ctx = buildContext(req, opts.trustedProxies, opts.authEnabled);
@@ -157,26 +188,32 @@ export function keyPatchRoute(engine: Engine, opts: KeysRouteOptions): HttpHandl
     }
 
     // --- the verdict ---------------------------------------------------------
-    const refusal = revoke
-      ? checkRevocable({
-          kid,
-          exists: target !== undefined,
-          existingRevokedAt: target?.revokedAt,
-          activeAdminKids
-        })
-      : checkUpdatable({
-          kid,
-          exists: target !== undefined,
-          existingRevokedAt: target?.revokedAt,
-          prevNamespaces: prevNs,
-          prevCapabilities: prevCaps,
-          nextNamespaces: nextNs,
-          nextCapabilities: nextCaps,
-          activeAdminKids,
-          adminCapability,
-          widen: b.widen === true,
-          allowAdmin: b.allowAdmin === true
-        });
+    // A re-key needs only a kid to act on: the interceptor refuses one that is not live.
+    const unknownKid = { code: 'unknown_kid', message: `no Key with kid ${kid}` } as const;
+    const refusal = rekey
+      ? target === undefined
+        ? unknownKid
+        : null
+      : revoke
+        ? checkRevocable({
+            kid,
+            exists: target !== undefined,
+            existingRevokedAt: target?.revokedAt,
+            activeAdminKids
+          })
+        : checkUpdatable({
+            kid,
+            exists: target !== undefined,
+            existingRevokedAt: target?.revokedAt,
+            prevNamespaces: prevNs,
+            prevCapabilities: prevCaps,
+            nextNamespaces: nextNs,
+            nextCapabilities: nextCaps,
+            activeAdminKids,
+            adminCapability,
+            widen: b.widen === true,
+            allowAdmin: b.allowAdmin === true
+          });
     if (refusal !== null) {
       // Same reasons the CLI maps to exit codes, mapped here to statuses.
       // 409 for "the store's state forbids this", 404 for "no such thing",
@@ -197,7 +234,10 @@ export function keyPatchRoute(engine: Engine, opts: KeysRouteOptions): HttpHandl
 
     // --- the write -----------------------------------------------------------
     const params: Record<string, unknown> = { id: target?.id as string };
-    if (revoke) {
+    if (rekey) {
+      params.publicKey = b.publicKey;
+      if (b.algorithm !== undefined) params.algorithm = b.algorithm;
+    } else if (revoke) {
       params.revokedAt = new Date().toISOString();
     } else {
       if (typeof b.name === 'string') params.name = b.name;
@@ -208,7 +248,7 @@ export function keyPatchRoute(engine: Engine, opts: KeysRouteOptions): HttpHandl
     const opKey = `${SYSTEM_NAMESPACE}/update${KEY_TYPE}`;
     const envelope = await engine.mutate({
       frame: {
-        [opKey]: { params, fields: { id: true, kid: true, revokedAt: true } }
+        [opKey]: { params, fields: { id: true, kid: true, algorithm: true, revokedAt: true } }
       } as Parameters<Engine['mutate']>[0]['frame'],
       ctx,
       ...(req.signal !== undefined ? { signal: req.signal } : {})
@@ -223,6 +263,15 @@ export function keyPatchRoute(engine: Engine, opts: KeysRouteOptions): HttpHandl
       });
     }
 
+    if (rekey) {
+      const written = envelope.data?.[opKey] as { algorithm?: unknown } | undefined;
+      return jsonResponse(200, {
+        kid,
+        rekeyed: true,
+        algorithm: written?.algorithm,
+        fingerprint: keyFingerprint(params.publicKey as string)
+      });
+    }
     if (!revoke) {
       return jsonResponse(200, { kid, revoked: false, namespaces: nextNs, capabilities: nextCaps });
     }
