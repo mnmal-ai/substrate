@@ -43,6 +43,7 @@ import type {
 } from '@mnmal-ai/substrate-types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fixturePlugin } from './_fixtures/fixture-plugin.js';
+import { WEAK_RSA_PUBLIC_PEM } from './fixtures/weak-rsa.js';
 
 const ADMIN_CAP = 'admin';
 const SECRET = 'dispatch-a-secret';
@@ -401,8 +402,9 @@ describe('apps/substrate § _system namespace — admin-gated writes', () => {
 
     it('createKey refuses a 1024-bit RSA key as weak_public_key', async () => {
       ctx = await mkServer();
-      const weak = pemOf(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey);
-      expect(errorCode(await createKey(ctx, 'weak-rsa', 'RS256', weak))).toBe('weak_public_key');
+      expect(errorCode(await createKey(ctx, 'weak-rsa', 'RS256', WEAK_RSA_PUBLIC_PEM))).toBe(
+        'weak_public_key'
+      );
       const { rows } = await ctx.substrateDataset.read(KEY_TYPE, { id: 'weak-rsa' });
       expect(rows).toHaveLength(0);
     });
@@ -564,8 +566,9 @@ describe('apps/substrate § _system namespace — admin-gated writes', () => {
     it('refuses a 1024-bit RSA key as weak_public_key on a re-key', async () => {
       ctx = await mkServer();
       await seed(ctx);
-      const weak = pemOf(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey);
-      expect(await rekey(ctx, { id: 'rk-old', publicKey: weak })).toBe('weak_public_key');
+      expect(await rekey(ctx, { id: 'rk-old', publicKey: WEAK_RSA_PUBLIC_PEM })).toBe(
+        'weak_public_key'
+      );
       const rows = await kidRows(ctx);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ publicKey: edPem, revokedAt: null });

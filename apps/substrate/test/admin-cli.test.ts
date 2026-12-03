@@ -62,6 +62,7 @@ import {
   runRegister
 } from '../src/admin/index.js';
 import { h2Server, type StubServer } from './fixtures/h2-server.js';
+import { WEAK_RSA_PUBLIC_PEM } from './fixtures/weak-rsa.js';
 
 const LOCAL = 'http://localhost:3100';
 
@@ -1228,9 +1229,8 @@ describe('minting ML-DSA-65 by default', () => {
     const unsupported = (() => {
       throw new TypeError("The argument 'type' must be a supported key type. Received 'ml-dsa-65'");
     }) as unknown as typeof generateKeyPairSync;
-    expect(() => mintKeypair('ML-DSA-65', unsupported)).toThrow(
-      new RegExp(`${process.versions.openssl.replace(/\./g, '\\.')}.*--algorithm ed25519`)
-    );
+    expect(() => mintKeypair('ML-DSA-65', unsupported)).toThrow(process.versions.openssl);
+    expect(() => mintKeypair('ML-DSA-65', unsupported)).toThrow('--algorithm ed25519');
     expect(() => mintKeypair('ML-DSA-65', unsupported)).toThrow(BootstrapError);
   });
 });
@@ -1576,12 +1576,7 @@ describe('substrate-admin register', () => {
 
   it('register refuses a 1024-bit RSA public key', async () => {
     const weak = join(dir, 'weak.pub');
-    const { publicKey } = generateKeyPairSync('rsa', {
-      modulusLength: 1024,
-      publicKeyEncoding: { format: 'pem', type: 'spki' },
-      privateKeyEncoding: { format: 'pem', type: 'pkcs8' }
-    });
-    writeFileSync(weak, publicKey.toString());
+    writeFileSync(weak, WEAK_RSA_PUBLIC_PEM);
     const code = await main(
       ['register', 'w@h', '--pubkey', weak, '--ns', 'notes', '--direct'],
       env,
