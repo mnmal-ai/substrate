@@ -8,10 +8,11 @@
  * (store kind, auth mode, proxy allowlist), which is a map for anyone probing it.
  */
 
+import { generateKeyPairSync } from 'node:crypto';
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
 import { MemorySubstrateServer } from '@mnmal-ai/substrate-server-memory';
 import { describe, expect, it } from 'vitest';
-import { type AuthConfig, signHs256 } from '../src/auth.js';
+import { type AuthConfig, signEdDSA, signHs256 } from '../src/auth.js';
 import { compose } from '../src/compose.js';
 import type { ConfigReport } from '../src/routes/config-echo.js';
 
@@ -126,6 +127,58 @@ describe('GET /substrate/v1/config', () => {
       headers: { authorization: `Bearer ${token([ADMIN_CAP, 'read'])}` }
     });
     expect(res.status).toBe(200);
+    await composed.stop();
+  });
+});
+
+describe('algorithm policy on the wire', () => {
+  const skipped = [{ index: 1, kid: 'old@host', alg: 'EdDSA' as const }];
+  const policy: AuthConfig = {
+    ...authCfg,
+    acceptedAlgorithms: new Set(['ML-DSA-65', 'HS256']),
+    skippedFileKeys: skipped
+  };
+
+  it('/config lists the accepted algorithms and the skipped keys', async () => {
+    const { server, composed } = await mk({ auth: policy, configReport: REPORT });
+    const res = await server.inject({
+      method: 'GET',
+      path: '/substrate/v1/config',
+      headers: { authorization: `Bearer ${token([ADMIN_CAP])}` }
+    });
+    const body = JSON.parse(String(res.body)) as { auth: unknown };
+    expect(body.auth).toEqual({ algorithms: ['HS256', 'ML-DSA-65'], skippedFileKeys: skipped });
+    await composed.stop();
+  });
+
+  it('/health reports skipped file keys as a count, never names', async () => {
+    const { server, composed } = await mk({ auth: policy });
+    const res = await server.inject({ method: 'GET', path: '/health' });
+    const body = JSON.parse(String(res.body)) as { auth?: unknown };
+    expect(body.auth).toEqual({ skippedFileKeys: 1 });
+    expect(String(res.body)).not.toContain('old@host');
+    await composed.stop();
+    const none = await mk({ auth: authCfg });
+    const clean = await none.server.inject({ method: 'GET', path: '/health' });
+    expect(JSON.parse(String(clean.body))).not.toHaveProperty('auth');
+    await none.composed.stop();
+  });
+
+  it('the 401 for a refused algorithm carries the reason and no kid', async () => {
+    const { server, composed } = await mk({ auth: policy, configReport: REPORT });
+    const ed = generateKeyPairSync('ed25519').privateKey;
+    const bad = signEdDSA({ sub: 'x', exp: Math.floor(Date.now() / 1000) + 60 }, ed, {
+      kid: KID
+    });
+    const res = await server.inject({
+      method: 'GET',
+      path: '/substrate/v1/config',
+      headers: { authorization: `Bearer ${bad}` }
+    });
+    expect(res.status).toBe(401);
+    const body = JSON.parse(String(res.body)) as { reason: string; detail: string };
+    expect(body.reason).toBe('algorithm_not_accepted');
+    expect(body.detail).not.toContain(KID);
     await composed.stop();
   });
 });

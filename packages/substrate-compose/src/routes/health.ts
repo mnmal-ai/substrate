@@ -28,6 +28,8 @@ export interface HealthDeps {
   warnings: () => Promise<string[]>;
   /** The store's connection pool counts, when the store has a pool. */
   pool?: () => PoolStats;
+  /** File-registry keys the algorithm policy left out. A count only: /health is open. */
+  skippedFileKeys?: number;
 }
 
 export function healthRoute(deps: HealthDeps): HttpHandler {
@@ -39,6 +41,9 @@ export function healthRoute(deps: HealthDeps): HttpHandler {
       // Kept for older MCP bridges, which read it to decide whether to teach walks.
       walks: true,
       uptimeSeconds: Math.floor((Date.now() - deps.startedAt) / 1000),
-      ...(deps.pool !== undefined ? { pool: deps.pool() } : {})
+      ...(deps.pool !== undefined ? { pool: deps.pool() } : {}),
+      ...(deps.skippedFileKeys !== undefined && deps.skippedFileKeys > 0
+        ? { auth: { skippedFileKeys: deps.skippedFileKeys } }
+        : {})
     });
 }

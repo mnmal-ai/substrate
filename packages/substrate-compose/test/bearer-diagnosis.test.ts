@@ -190,3 +190,18 @@ describe('an ML-DSA-44 token', () => {
     expect(diagnoseBearerToken(jwt, { keys: [] })).toBe('unsupported_alg');
   });
 });
+
+describe('algorithm policy (SUBSTRATE_AUTH_ALGORITHMS)', () => {
+  it('names algorithm_not_accepted, and the detail names no kid', () => {
+    const { privatePem, publicPem } = keypair();
+    const cfg: AuthConfig = { ...cfgFor(publicPem), acceptedAlgorithms: new Set(['ML-DSA-65']) };
+    const token = mint(privatePem, validPayload());
+    expect(diagnoseBearerToken(token, cfg)).toBe('algorithm_not_accepted');
+    // Checked before any key is touched, so an unknown kid answers the same.
+    expect(diagnoseBearerToken(mint(privatePem, validPayload(), 'nobody@host'), cfg)).toBe(
+      'algorithm_not_accepted'
+    );
+    expect(rejectionDetail('algorithm_not_accepted')).toMatch(/does not accept/);
+    expect(rejectionDetail('algorithm_not_accepted')).not.toContain(KID);
+  });
+});

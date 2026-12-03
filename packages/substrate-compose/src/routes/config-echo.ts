@@ -8,7 +8,9 @@
  * Flat and sorted so two hosts' reports can be compared with `diff`.
  */
 
+import { JWT_ALGORITHMS } from '@mnmal-ai/substrate-policy';
 import type { HttpHandler, StorageReport, SubstrateRequest } from '@mnmal-ai/substrate-types';
+import type { AuthConfig } from '../auth.js';
 import { jsonResponse } from './helpers.js';
 
 /**
@@ -59,11 +61,20 @@ export function handleConfigRequest(report: ConfigReport): { knobs: ConfigReport
  */
 export function configRouteHandler(
   report: ConfigReport,
-  storage?: () => Promise<StorageReport>
+  storage?: () => Promise<StorageReport>,
+  auth?: AuthConfig
 ): HttpHandler {
   return async (_req: SubstrateRequest) =>
     jsonResponse(200, {
       ...handleConfigRequest(report),
+      ...(auth !== undefined
+        ? {
+            auth: {
+              algorithms: [...(auth.acceptedAlgorithms ?? JWT_ALGORITHMS)].sort(),
+              skippedFileKeys: auth.skippedFileKeys ?? []
+            }
+          }
+        : {}),
       ...(storage !== undefined ? { storage: await storage().catch(failed) } : {})
     });
 }

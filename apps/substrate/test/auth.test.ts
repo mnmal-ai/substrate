@@ -12,6 +12,7 @@ import {
   type AuthConfig,
   AuthConfigError,
   extractBearer,
+  type KeyRegistry,
   parseAuthConfig,
   signEdDSA,
   signHs256,
@@ -565,7 +566,7 @@ describe('auth — the alg is bound to the key type', () => {
       keys: [],
       keyRegistry: {
         lookup: (k: string) => (k === kid ? record : null)
-      } as unknown as AuthConfig['keyRegistry']
+      } as unknown as KeyRegistry
     };
   }
 
@@ -615,5 +616,84 @@ describe('auth — the alg is bound to the key type', () => {
     } finally {
       stderr.mockRestore();
     }
+  });
+});
+
+describe('auth.parseAuthConfig — file entry shape', () => {
+  const pemOf = (k: KeyObject): string => k.export({ type: 'spki', format: 'pem' }).toString();
+
+  it('parseAuthConfig refuses an asymmetric entry whose PEM does not parse', () => {
+    const path = writeRegistry([
+      { kid: 'ok', alg: 'EdDSA', publicKey: edPem() },
+      { kid: 'bad', alg: 'EdDSA', publicKey: 'not a pem' }
+    ]);
+    expect(() => parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: path })).toThrow(AuthConfigError);
+    expect(() => parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: path })).toThrow(/entry 1 /);
+  });
+
+  it('an ML-DSA-65 file-registry entry parses through parseAuthConfig and verifies a token', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ml-dsa-65');
+    const path = writeRegistry([{ kid: 'm1', alg: 'ML-DSA-65', publicKey: pemOf(publicKey) }]);
+    const cfg = parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: path });
+    expect(cfg?.keys).toHaveLength(1);
+    const b64 = (v: object): string => Buffer.from(JSON.stringify(v)).toString('base64url');
+    const input = `${b64({ alg: 'ML-DSA-65', typ: 'JWT', kid: 'm1' })}.${b64({ sub: 'a', ns: ['claude'], exp: Math.floor(Date.now() / 1000) + 60 })}`;
+    const token = `${input}.${sign(null, Buffer.from(input), privateKey).toString('base64url')}`;
+    expect(await verifyBearerToken(token, cfg as AuthConfig)).not.toBeNull();
+  });
+});
+
+describe('auth — SUBSTRATE_AUTH_ALGORITHMS', () => {
+  const pemOf = (k: KeyObject): string => k.export({ type: 'spki', format: 'pem' }).toString();
+  const b64 = (v: object): string => Buffer.from(JSON.stringify(v)).toString('base64url');
+  function mint(alg: string, signer: KeyObject, kid: string): string {
+    const input = `${b64({ alg, typ: 'JWT', kid })}.${b64({ sub: 'a', ns: ['claude'], exp: Math.floor(Date.now() / 1000) + 60 })}`;
+    return `${input}.${sign(null, Buffer.from(input), signer).toString('base64url')}`;
+  }
+  const ed = generateKeyPairSync('ed25519');
+  const ml = generateKeyPairSync('ml-dsa-65');
+  const entries = [
+    { kid: 'e1', alg: 'EdDSA', publicKey: pemOf(ed.publicKey) },
+    { kid: 'm1', alg: 'ML-DSA-65', publicKey: pemOf(ml.publicKey) }
+  ];
+
+  it('SUBSTRATE_AUTH_ALGORITHMS unset accepts every alg', async () => {
+    const cfg = parseAuthConfig({ SUBSTRATE_AUTH_KEY_REGISTRY: writeRegistry(entries) });
+    expect(cfg?.acceptedAlgorithms).toBeUndefined();
+    expect(cfg?.keys).toHaveLength(2);
+    expect(
+      await verifyBearerToken(mint('EdDSA', ed.privateKey, 'e1'), cfg as AuthConfig)
+    ).not.toBeNull();
+  });
+
+  it('ML-DSA-65 only: an EdDSA token is refused, an ML-DSA token verifies', async () => {
+    const cfg = parseAuthConfig({
+      SUBSTRATE_AUTH_KEY_REGISTRY: writeRegistry(entries),
+      SUBSTRATE_AUTH_ALGORITHMS: 'ML-DSA-65'
+    }) as AuthConfig;
+    expect([...(cfg.acceptedAlgorithms ?? [])]).toEqual(['ML-DSA-65']);
+    const edToken = mint('EdDSA', ed.privateKey, 'e1');
+    expect(await verifyBearerToken(edToken, cfg)).toBeNull();
+    expect(await verifyBearerToken(mint('ML-DSA-65', ml.privateKey, 'm1'), cfg)).not.toBeNull();
+  });
+
+  it('refuses an unknown name and an empty value', () => {
+    const path = writeRegistry(entries);
+    const env = (v: string) => ({
+      SUBSTRATE_AUTH_KEY_REGISTRY: path,
+      SUBSTRATE_AUTH_ALGORITHMS: v
+    });
+    expect(() => parseAuthConfig(env('ML-DSA-65,bogus'))).toThrow(AuthConfigError);
+    expect(() => parseAuthConfig(env('ML-DSA-65,bogus'))).toThrow(/bogus.*ML-DSA-65.*EdDSA/);
+    expect(() => parseAuthConfig(env(' , '))).toThrow(AuthConfigError);
+  });
+
+  it('skips, never loads, a file key outside the policy', () => {
+    const cfg = parseAuthConfig({
+      SUBSTRATE_AUTH_KEY_REGISTRY: writeRegistry(entries),
+      SUBSTRATE_AUTH_ALGORITHMS: 'ML-DSA-65'
+    });
+    expect(cfg?.keys.map((k) => k.kid)).toEqual(['m1']);
+    expect(cfg?.skippedFileKeys).toEqual([{ index: 0, kid: 'e1', alg: 'EdDSA' }]);
   });
 });

@@ -3,7 +3,7 @@
  *
  * Keys come from a JSON file of key descriptors `{ kid?, alg, publicKey }`
  * and, when wired, the dataset-backed Key registry. Public-key verification
- * uses Node's built-in crypto (RS256 / ES256 / EdDSA); symmetric verification
+ * uses Node's built-in crypto (RS256 / ES256 / EdDSA / ML-DSA-65); symmetric verification
  * uses `createHmac` (HS256). No external JWT library — the binary stays
  * dep-light.
  *
@@ -34,6 +34,7 @@ import {
   expandFlat,
   type Grant,
   intersectGrants,
+  isJwtAlgorithm,
   isKeyRowAlgorithm,
   JWT_ALGORITHMS,
   type JwtAlgorithm,
@@ -109,6 +110,10 @@ export interface AuthConfig {
    * false, reason: 'not_configured'` rather than staying quiet about it.
    */
   identityDirectory?: IdentityDirectoryConfig;
+  /** `SUBSTRATE_AUTH_ALGORITHMS`. Unset: every algorithm is accepted. */
+  acceptedAlgorithms?: ReadonlySet<JwtAlgorithm>;
+  /** File-registry entries left out because the policy does not accept their alg. */
+  skippedFileKeys?: ReadonlyArray<{ index: number; kid?: string; alg: JwtAlgorithm }>;
 }
 
 const SUPPORTED_ALGS: ReadonlySet<string> = new Set<string>(JWT_ALGORITHMS);
@@ -161,6 +166,7 @@ export function parseAuthConfig(env: NodeJS.ProcessEnv): AuthConfig | null {
     applyLeeway(dbOnly, env.SUBSTRATE_JWT_LEEWAY_SECONDS);
     applyMaxLifetime(dbOnly, env.SUBSTRATE_JWT_MAX_TTL_SECONDS);
     applyIdentityDirectory(dbOnly, env.SUBSTRATE_AGENT_DIRECTORY_TYPE);
+    applyAlgorithms(dbOnly, env.SUBSTRATE_AUTH_ALGORITHMS);
     return dbOnly;
   }
 
@@ -189,17 +195,60 @@ export function parseAuthConfig(env: NodeJS.ProcessEnv): AuthConfig | null {
       `SUBSTRATE_AUTH_KEY_REGISTRY: '${registry}' must contain a non-empty JSON array of key descriptors`
     );
   }
+  const accepted = parseAlgorithms(env.SUBSTRATE_AUTH_ALGORITHMS);
   const keys: Array<AuthKey> = [];
+  const skipped: Array<{ index: number; kid?: string; alg: JwtAlgorithm }> = [];
   for (const [i, entry] of parsed.entries()) {
-    keys.push(normaliseKey(registry, i, entry));
+    const key = normaliseKey(registry, i, entry);
+    if (accepted !== undefined && !accepted.has(key.alg)) {
+      skipped.push({ index: i, ...(key.kid !== undefined ? { kid: key.kid } : {}), alg: key.alg });
+      continue;
+    }
+    keys.push(key);
   }
   const cfg: AuthConfig = { keys };
+  if (accepted !== undefined) cfg.acceptedAlgorithms = accepted;
+  if (skipped.length > 0) cfg.skippedFileKeys = skipped;
   if (adminCap !== undefined && adminCap !== '') cfg.adminCapability = adminCap;
   applyMode(cfg, modeRaw);
   applyLeeway(cfg, env.SUBSTRATE_JWT_LEEWAY_SECONDS);
   applyMaxLifetime(cfg, env.SUBSTRATE_JWT_MAX_TTL_SECONDS);
   applyIdentityDirectory(cfg, env.SUBSTRATE_AGENT_DIRECTORY_TYPE);
   return cfg;
+}
+
+/**
+ * Parse `SUBSTRATE_AUTH_ALGORITHMS`, a comma-separated list of JOSE names.
+ * Unset is `undefined` (every algorithm); an empty or unknown value throws,
+ * because a typo must not silently widen or empty the policy.
+ */
+function parseAlgorithms(raw: string | undefined): ReadonlySet<JwtAlgorithm> | undefined {
+  if (raw === undefined) return undefined;
+  const names = raw
+    .split(',')
+    .map((n) => n.trim())
+    .filter((n) => n.length > 0);
+  const known = JWT_ALGORITHMS.join(', ');
+  if (names.length === 0) {
+    throw new AuthConfigError(
+      `SUBSTRATE_AUTH_ALGORITHMS: empty value (expected one or more of ${known})`
+    );
+  }
+  const out = new Set<JwtAlgorithm>();
+  for (const n of names) {
+    if (!isJwtAlgorithm(n)) {
+      throw new AuthConfigError(
+        `SUBSTRATE_AUTH_ALGORITHMS: unknown algorithm '${n}' (expected ${known})`
+      );
+    }
+    out.add(n);
+  }
+  return out;
+}
+
+function applyAlgorithms(cfg: AuthConfig, raw: string | undefined): void {
+  const accepted = parseAlgorithms(raw);
+  if (accepted !== undefined) cfg.acceptedAlgorithms = accepted;
 }
 
 /** True for a postgres `SUBSTRATE_DATABASE_URL`, which is what makes the DB key registry available. */
@@ -470,7 +519,7 @@ function selectCandidates(cfg: AuthConfig, header: JwtHeader): Array<Candidate> 
 
 const warnedAlgMismatch = new Set<string>();
 
-/** Bounded: the kid is registered and the token alg is one of the supported five. */
+/** Bounded: the kid is registered and the token alg is one of the four key-row algorithms. */
 function warnAlgMismatch(kid: string, tokenAlg: string, rowAlg: string): void {
   const id = `${kid}\0${tokenAlg}\0${rowAlg}`;
   if (warnedAlgMismatch.has(id)) return;
@@ -552,6 +601,7 @@ function verifyAsymmetric(key: AuthKey, signingInput: Buffer, signature: Buffer)
 export type BearerRejectionReason =
   | 'malformed_token'
   | 'unsupported_alg'
+  | 'algorithm_not_accepted'
   | 'expired'
   | 'not_yet_valid'
   | 'lifetime_exceeds_max'
@@ -581,6 +631,13 @@ export function authenticateBearer(token: string, cfg: AuthConfig): BearerVerdic
   if (typeof header.alg !== 'string') return reject('unsupported_alg');
   if (header.alg === 'none') return reject('unsupported_alg');
   if (!SUPPORTED_ALGS.has(header.alg)) return reject('unsupported_alg');
+  // Before any key is touched, so naming this reveals nothing about kids.
+  if (
+    cfg.acceptedAlgorithms !== undefined &&
+    !cfg.acceptedAlgorithms.has(header.alg as JwtAlgorithm)
+  ) {
+    return reject('algorithm_not_accepted');
+  }
 
   // Oracle boundary: everything from here touches keys.
   const candidates = selectCandidates(cfg, header);
@@ -599,7 +656,7 @@ export function authenticateBearer(token: string, cfg: AuthConfig): BearerVerdic
 
   const nowSeconds = Math.floor(Date.now() / 1000);
   const leeway = cfg.leewaySeconds ?? 0;
-  // `exp` and `ns` are MANDATORY for every asymmetric (RS256/ES256) token,
+  // `exp` and `ns` are MANDATORY for every asymmetric token,
   // whichever registry the key came from, and for any dataset key — by design.
   // Those keys are long-lived, so an expiry-less token would be a
   // forever-credential, and a missing `ns` is never read as an implicit `*`
@@ -725,6 +782,9 @@ export function diagnoseBearerToken(token: string, cfg: AuthConfig): BearerRejec
 export function rejectionDetail(reason: BearerRejectionReason | null): string | undefined {
   if (reason === 'lifetime_exceeds_max') {
     return 'the token expires further ahead than this server accepts; mint a shorter-lived token or raise SUBSTRATE_JWT_MAX_TTL_SECONDS';
+  }
+  if (reason === 'algorithm_not_accepted') {
+    return 'this deployment does not accept tokens signed with this algorithm; re-key to one it accepts';
   }
   if (reason === 'missing_audience') {
     return "the token has no aud; mint it with aud set to this server's origin (e.g. https://host:3100)";

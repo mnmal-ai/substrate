@@ -50,6 +50,14 @@ function envVarsReadByConfig(): string[] {
 }
 
 describe('knob report', () => {
+  it('reports the algorithm policy', () => {
+    expect(parseEnv({}).knobs.authAlgorithms).toEqual({
+      env: 'SUBSTRATE_AUTH_ALGORITHMS',
+      value: null,
+      source: 'default'
+    });
+  });
+
   it('reports every defaulted knob, or names why it is exempt', () => {
     const reported = new Set(Object.values(parseEnv({}).knobs).map((k) => k.env));
     const unreported = envVarsReadByConfig().filter(
