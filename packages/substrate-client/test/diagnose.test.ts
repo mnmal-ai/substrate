@@ -339,6 +339,7 @@ describe('diagnose', () => {
       return r.checks.find((c) => c.name === 'post-quantum');
     };
     const both = { algorithms: ['EdDSA', 'ML-DSA-65'], skippedFileKeys: [] };
+    const withFile = (alg: string) => ({ ...both, fileKeys: [{ kid: 'f@Box', alg }] });
 
     it('all post-quantum: ok', async () => {
       const c = await run([key('a@Box', 'ML-DSA-65', true), key('b@Box', 'ML-DSA-65')], {
@@ -383,6 +384,24 @@ describe('diagnose', () => {
       expect(c?.status).toBe('ok');
       expect(c?.detail).toBe(
         'all 1 live keys are ML-DSA-65; accepted algorithms unknown: GET /config needs *:admin'
+      );
+    });
+
+    it('names a loaded EdDSA file key as not post-quantum', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true)], { auth: withFile('EdDSA') });
+      expect(c?.status).toBe('ok');
+      expect(c?.detail).toContain('1 of 2 keys are not post-quantum: f@Box (file key);');
+    });
+
+    it('is all-PQ only when file keys are too', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true)], { auth: withFile('ML-DSA-65') });
+      expect(c?.detail).toBe('all 2 keys are ML-DSA-65 (1 live row, 1 file key)');
+    });
+
+    it('a 5xx from config says unavailable, not no auth section', async () => {
+      const c = await run([key('a@Box', 'ML-DSA-65', true)], { status: 503 });
+      expect(c?.detail).toContain(
+        'accepted algorithms unknown: GET /config unavailable (HTTP 503)'
       );
     });
 

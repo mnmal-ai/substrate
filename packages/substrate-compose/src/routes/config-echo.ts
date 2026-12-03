@@ -71,7 +71,8 @@ export function configRouteHandler(
         ? {
             auth: {
               algorithms: [...(auth.acceptedAlgorithms ?? JWT_ALGORITHMS)].sort(),
-              skippedFileKeys: auth.skippedFileKeys ?? []
+              skippedFileKeys: auth.skippedFileKeys ?? [],
+              fileKeys: auth.keys.map(({ kid, alg }) => ({ kid, alg }))
             }
           }
         : {}),

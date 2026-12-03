@@ -366,14 +366,23 @@ export interface DiagnoseOpts {
 function postQuantumCheck(
   checks: Checks,
   keys: readonly Row[],
-  auth: { algorithms?: unknown; skippedFileKeys?: unknown } | undefined,
+  auth: { algorithms?: unknown; skippedFileKeys?: unknown; fileKeys?: unknown } | undefined,
   configStatus: number | undefined
 ): void {
   const accepted = Array.isArray(auth?.algorithms) ? auth.algorithms.map(String) : undefined;
   const skipped = Array.isArray(auth?.skippedFileKeys) ? auth.skippedFileKeys : [];
   const algOf = (row: Row): string => String(row.algorithm ?? 'EdDSA');
   const locked = accepted === undefined ? [] : keys.filter((k) => !accepted.includes(algOf(k)));
-  const notPq = keys.filter((k) => !(POST_QUANTUM_ALGORITHMS as ReadonlySet<string>).has(algOf(k)));
+  const fileKeys = (Array.isArray(auth?.fileKeys) ? auth.fileKeys : []) as Array<{
+    kid?: string;
+    alg: string;
+  }>;
+  const isPq = (alg: string): boolean => (POST_QUANTUM_ALGORITHMS as ReadonlySet<string>).has(alg);
+  const notPq = [
+    ...keys.filter((k) => !isPq(algOf(k))).map((k) => String(k.kid)),
+    ...fileKeys.filter((k) => !isPq(k.alg)).map((k) => `${k.kid ?? '(no kid)'} (file key)`)
+  ];
+  const total = keys.length + fileKeys.length;
   const names = (rows: readonly Row[]): string => rows.map((k) => String(k.kid)).join(', ');
   const skippedNames = skipped
     .map((k) => String((k as { kid?: string }).kid ?? `#${(k as { index?: number }).index}`))
@@ -383,7 +392,9 @@ function postQuantumCheck(
       ? ''
       : configStatus === 403
         ? '; accepted algorithms unknown: GET /config needs *:admin'
-        : '; accepted algorithms unknown: GET /config gave no auth section';
+        : configStatus === 200
+          ? '; accepted algorithms unknown: GET /config gave no auth section'
+          : `; accepted algorithms unknown: GET /config unavailable${configStatus === undefined ? '' : ` (HTTP ${configStatus})`}`;
   if (locked.length > 0 || skipped.length > 0) {
     const bad = [names(locked), skippedNames].filter((n) => n !== '').join(', ');
     checks.no(
@@ -398,12 +409,17 @@ function postQuantumCheck(
         .join('; ') + note,
       `rekey or revoke ${bad}`
     );
-  } else if (notPq.length === 0 && skipped.length === 0) {
-    checks.ok(CHECK_PQ, `all ${keys.length} live keys are ML-DSA-65${note}`);
+  } else if (notPq.length === 0) {
+    checks.ok(
+      CHECK_PQ,
+      fileKeys.length === 0
+        ? `all ${keys.length} live keys are ML-DSA-65${note}`
+        : `all ${total} keys are ML-DSA-65 (${keys.length} live row${keys.length === 1 ? '' : 's'}, ${fileKeys.length} file key${fileKeys.length === 1 ? '' : 's'})${note}`
+    );
   } else {
     checks.ok(
       CHECK_PQ,
-      `${notPq.length} of ${keys.length} live keys are not post-quantum: ${names(notPq)}; ` +
+      `${notPq.length} of ${total} ${fileKeys.length === 0 ? 'live keys' : 'keys'} are not post-quantum: ${notPq.join(', ')}; ` +
         `generate an ML-DSA-65 key on each holder's host, then substrate-admin rekey <kid> --pubkey <file>${note}`
     );
   }

@@ -147,7 +147,24 @@ describe('algorithm policy on the wire', () => {
       headers: { authorization: `Bearer ${token([ADMIN_CAP])}` }
     });
     const body = JSON.parse(String(res.body)) as { auth: unknown };
-    expect(body.auth).toEqual({ algorithms: ['HS256', 'ML-DSA-65'], skippedFileKeys: skipped });
+    expect(body.auth).toEqual({
+      algorithms: ['HS256', 'ML-DSA-65'],
+      skippedFileKeys: skipped,
+      fileKeys: [{ kid: KID, alg: 'HS256' }]
+    });
+    await composed.stop();
+  });
+
+  it('/config reports loaded file keys as kid and alg, without key material', async () => {
+    const { server, composed } = await mk({ auth: policy, configReport: REPORT });
+    const res = await server.inject({
+      method: 'GET',
+      path: '/substrate/v1/config',
+      headers: { authorization: `Bearer ${token([ADMIN_CAP])}` }
+    });
+    const body = JSON.parse(String(res.body)) as { auth: { fileKeys: unknown } };
+    expect(body.auth.fileKeys).toEqual([{ kid: KID, alg: 'HS256' }]);
+    expect(String(res.body)).not.toContain(SECRET);
     await composed.stop();
   });
 
