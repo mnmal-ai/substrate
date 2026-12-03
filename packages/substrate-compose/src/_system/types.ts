@@ -18,6 +18,7 @@
  *   - `revokedAt` / `consumedAt` / `consumedBy` are nullable scalars.
  */
 
+import { KEY_ROW_ALGORITHMS, type KeyRowAlgorithm } from '@mnmal-ai/substrate-policy';
 import { field } from '@mnmal-ai/substrate-sdk';
 import type { FieldDef, IndexDecl } from '@mnmal-ai/substrate-types';
 import { uuidFromName } from '../name-uuid.js';
@@ -319,14 +320,10 @@ export const AUDIT_EVENT_KINDS: ReadonlySet<AuditEventKind> = new Set<AuditEvent
   'field_promotion_failed'
 ]);
 
-/** Subset of `JwtAlg` the dataset accepts. HS256 is rejected at write-time. */
-export type KeyAlgorithm = 'EdDSA' | 'RS256' | 'ES256';
+/** Algorithms a `Key` row may carry. HS256 is rejected at write-time. */
+export type KeyAlgorithm = KeyRowAlgorithm;
 
-export const KEY_ALGORITHMS: ReadonlySet<KeyAlgorithm> = new Set<KeyAlgorithm>([
-  'EdDSA',
-  'RS256',
-  'ES256'
-]);
+export const KEY_ALGORITHMS: ReadonlySet<KeyAlgorithm> = new Set(KEY_ROW_ALGORITHMS);
 
 export function isKeyAlgorithm(v: unknown): v is KeyAlgorithm {
   return typeof v === 'string' && KEY_ALGORITHMS.has(v as KeyAlgorithm);

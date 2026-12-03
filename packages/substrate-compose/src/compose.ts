@@ -415,6 +415,9 @@ async function composeInner(
   if (opts.auth?.adminCapability !== undefined) {
     installSubstrateOpts.adminCapability = opts.auth.adminCapability;
   }
+  if (opts.auth?.acceptedAlgorithms !== undefined) {
+    installSubstrateOpts.acceptedAlgorithms = opts.auth.acceptedAlgorithms;
+  }
   // Periodic re-prime only matters when the cache is actually consulted, i.e.
   // when auth is enabled (see the priming gate below). Gate it here so a
   // no-auth deployment never spins a pointless table-read timer.

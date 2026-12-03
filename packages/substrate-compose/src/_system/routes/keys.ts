@@ -14,17 +14,15 @@
  * the probe cannot see, and reports a partial landing rather than a 201.
  */
 
-import { createHash } from 'node:crypto';
 import type { Engine } from '@mnmal-ai/substrate-core';
-import { encodeList } from '@mnmal-ai/substrate-policy';
+import { encodeList, keyFingerprint } from '@mnmal-ai/substrate-policy';
 import type { HttpHandler, SubstrateResponse } from '@mnmal-ai/substrate-types';
 import { buildContext, jsonResponse, refusalStatus } from '../../routes/helpers.js';
-import { KEY_ALGORITHMS, KEY_TYPE, SYSTEM_NAMESPACE } from '../types.js';
+import { KEY_TYPE, SYSTEM_NAMESPACE } from '../types.js';
 import {
   algorithmMatchesKey,
   asStringArray,
   badRequest,
-  base64Url,
   grantRefusal,
   type KeysRouteOptions,
   MAX_KEY_NAME,
@@ -32,6 +30,7 @@ import {
   parsePublicKeyInfo,
   type RegisterAlgorithm,
   refuseUnhosted,
+  resolveAlgorithm,
   unhostedNamespaces,
   weakKeyResponse
 } from './shared.js';
@@ -82,23 +81,9 @@ function validateKeysBody(raw: unknown, adminCapability: string): KeysBody | Sub
     return badRequest('invalid_key_name', `name must be ${MAX_KEY_NAME} characters or fewer`);
   }
 
-  // Defaults to EdDSA, the algorithm `substrate-admin register` mints.
-  const algorithm = b.algorithm === undefined ? 'EdDSA' : b.algorithm;
-  if (typeof algorithm !== 'string') {
-    return badRequest('invalid_algorithm', 'algorithm must be one of EdDSA / RS256 / ES256');
-  }
-  if (algorithm === 'HS256') {
-    return badRequest(
-      'hmac_not_allowed',
-      'symmetric algorithms (e.g. HS256) are rejected at the key-registration boundary; use EdDSA / RS256 / ES256'
-    );
-  }
-  if (!KEY_ALGORITHMS.has(algorithm as RegisterAlgorithm)) {
-    return badRequest(
-      'invalid_algorithm',
-      `algorithm must be one of ${[...KEY_ALGORITHMS].join(', ')}`
-    );
-  }
+  // Omitted: the PEM's own key type decides.
+  const algorithm = resolveAlgorithm(b.algorithm, b.publicKey);
+  if (typeof algorithm !== 'string') return algorithm;
 
   // No default namespaces: an identity's authority must appear where the
   // operator typed it, so `['*']` must be written out.
@@ -143,7 +128,7 @@ function validateKeysBody(raw: unknown, adminCapability: string): KeysBody | Sub
     kid: b.kid,
     publicKey: b.publicKey,
     name,
-    algorithm: algorithm as RegisterAlgorithm,
+    algorithm,
     namespaces,
     capabilities,
     allowAdmin,
@@ -344,7 +329,7 @@ export function keysRoute(engine: Engine, opts: KeysRouteOptions): HttpHandler {
       });
     }
 
-    const fingerprint = `sha256:${base64Url(createHash('sha256').update(b.publicKey).digest()).slice(0, 8)}`;
+    const fingerprint = keyFingerprint(b.publicKey);
     return jsonResponse(201, {
       kid: b.kid,
       name: b.name,

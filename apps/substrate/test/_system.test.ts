@@ -73,12 +73,20 @@ interface ServerCtx {
   substrateDataset: MemoryDataset;
 }
 
-async function mkServer(overrides: { adminCapability?: string } = {}): Promise<ServerCtx> {
+async function mkServer(
+  overrides: {
+    adminCapability?: string;
+    acceptedAlgorithms?: AuthConfig['acceptedAlgorithms'];
+  } = {}
+): Promise<ServerCtx> {
   const server = new MemorySubstrateServer();
   const dataset = new MemoryDataset({ namespace: 'default' });
   const substrateDataset = new MemoryDataset({ namespace: SYSTEM_NAMESPACE });
   const cfg: AuthConfig = { ...authCfg };
   if (overrides.adminCapability !== undefined) cfg.adminCapability = overrides.adminCapability;
+  if (overrides.acceptedAlgorithms !== undefined) {
+    cfg.acceptedAlgorithms = overrides.acceptedAlgorithms;
+  }
   const composed = await compose({
     systemActor: 'test',
     server,
@@ -333,6 +341,98 @@ describe('apps/substrate § _system namespace — admin-gated writes', () => {
     // And nothing persisted.
     const readRes = await ctx.substrateDataset.read(KEY_TYPE, { id: 'hs-key' });
     expect(readRes.rows).toHaveLength(0);
+  });
+
+  describe('algorithm guard', () => {
+    const pemOf = (k: KeyObject): string => k.export({ type: 'spki', format: 'pem' }).toString();
+    const createKey = (
+      ctx: ServerCtx,
+      kid: string,
+      algorithm: string,
+      publicKey: string
+    ): Promise<SubstrateResponse> =>
+      runMutate(ctx, adminToken(), {
+        [`${SYSTEM_NAMESPACE}/createKey`]: {
+          params: {
+            id: kid,
+            kid,
+            name: kid,
+            algorithm,
+            publicKey,
+            namespaces: encodeList(['default']),
+            capabilities: encodeList(['read'])
+          },
+          fields: { id: true }
+        }
+      });
+    const errorCode = (res: SubstrateResponse): string | undefined =>
+      (jsonBody<PackEnvelope>(res).errors ?? []).find(
+        (e) => e.path?.[0] === `${SYSTEM_NAMESPACE}/createKey`
+      )?.code;
+
+    it('createKey accepts an ML-DSA-65 row and the registry serves it', async () => {
+      ctx = await mkServer();
+      const { publicKey } = generateKeyPairSync('ml-dsa-65');
+      const res = await createKey(ctx, 'pq-key', 'ML-DSA-65', pemOf(publicKey));
+      expect(errorCode(res)).toBeUndefined();
+      expect(ctx.composed.keyRegistry?.lookup('pq-key')?.algorithm).toBe('ML-DSA-65');
+    });
+
+    it('createKey refuses an EdDSA row holding an ML-DSA key', async () => {
+      ctx = await mkServer();
+      const { publicKey } = generateKeyPairSync('ml-dsa-65');
+      const res = await createKey(ctx, 'bad-key', 'EdDSA', pemOf(publicKey));
+      expect(errorCode(res)).toBe('algorithm_key_mismatch');
+    });
+
+    it('createKey refuses ML-DSA-44 as unsupported and HS256 as hmac_not_allowed', async () => {
+      ctx = await mkServer();
+      const { publicKey } = generateKeyPairSync('ml-dsa-65');
+      expect(errorCode(await createKey(ctx, 'k44', 'ML-DSA-44', pemOf(publicKey)))).toBe(
+        'unsupported_algorithm'
+      );
+      expect(errorCode(await createKey(ctx, 'k-hs', 'HS256', pemOf(publicKey)))).toBe(
+        'hmac_not_allowed'
+      );
+    });
+
+    it('createKey refuses a private-key PEM', async () => {
+      ctx = await mkServer();
+      const { privateKey } = generateKeyPairSync('ed25519');
+      const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+      expect(errorCode(await createKey(ctx, 'k-priv', 'EdDSA', pem))).toBe('invalid_public_key');
+    });
+
+    it('under an ML-DSA-65-only policy EdDSA is refused but a live EdDSA row can be revoked', async () => {
+      // HS256 stays accepted: the test's own admin token is signed with the file secret.
+      ctx = await mkServer({ acceptedAlgorithms: new Set(['ML-DSA-65', 'HS256']) });
+      const ed = generateKeyPairSync('ed25519').publicKey;
+      expect(errorCode(await createKey(ctx, 'ed-new', 'EdDSA', pemOf(ed)))).toBe(
+        'algorithm_not_accepted'
+      );
+      await ctx.substrateDataset.write(KEY_TYPE, [
+        {
+          id: 'ed-old',
+          kid: 'ed-old',
+          name: 'ed-old',
+          algorithm: 'EdDSA',
+          publicKey: pemOf(ed),
+          namespaces: 'default',
+          capabilities: 'read',
+          revokedAt: null
+        }
+      ]);
+      const res = await runMutate(ctx, adminToken(), {
+        [`${SYSTEM_NAMESPACE}/updateKey`]: {
+          params: { id: 'ed-old', revokedAt: new Date(Date.now() - 1000).toISOString() },
+          fields: { id: true }
+        }
+      });
+      const errs = jsonBody<PackEnvelope>(res).errors ?? [];
+      expect(errs).toEqual([]);
+      const { rows } = await ctx.substrateDataset.read(KEY_TYPE, { id: 'ed-old' });
+      expect(rows[0]?.revokedAt).toBeTruthy();
+    });
   });
 });
 

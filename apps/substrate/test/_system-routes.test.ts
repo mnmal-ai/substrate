@@ -482,6 +482,33 @@ describe('POST /substrate/v1/_system/register — happy path + validation', () =
     expect(jsonBody<{ code: string }>(res).code).toBe('key_algorithm_mismatch');
   });
 
+  it('ML-DSA-65 PEM with no algorithm registers ML-DSA-65', async () => {
+    ctx = await mkServer();
+    const code = await mintInvite(ctx);
+    const { publicKey } = generateKeyPairSync('ml-dsa-65');
+    const res = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      keyName: 'pq'
+    });
+    expect(res.status).toBe(201);
+    const { rows } = await ctx.substrateDataset.read(KEY_TYPE, {});
+    expect(rows.some((r) => r.algorithm === 'ML-DSA-65')).toBe(true);
+  });
+
+  it('unknown algorithm → 400 unsupported_algorithm', async () => {
+    ctx = await mkServer();
+    const code = await mintInvite(ctx);
+    const res = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: edPem().publicKeyPem,
+      keyName: 'x',
+      algorithm: 'ML-DSA-44'
+    });
+    expect(res.status).toBe(400);
+    expect(jsonBody<{ code: string }>(res).code).toBe('unsupported_algorithm');
+  });
+
   it('HS256 → 400 hmac_not_allowed', async () => {
     ctx = await mkServer();
     const code = await mintInvite(ctx);

@@ -740,3 +740,24 @@ describe('GET /substrate/v1/_system/keys — the gate is the point', () => {
     expect((await getKeys(ctx, nonAdminToken(), '?filter=all')).status).toBe(403);
   });
 });
+
+describe('POST /substrate/v1/_system/keys — ML-DSA-65', () => {
+  it('registers ML-DSA-65 from the PEM when algorithm is omitted', async () => {
+    const ctx = await mkServer();
+    const { publicKey } = generateKeyPairSync('ml-dsa-65');
+    const res = await postKeys(
+      ctx,
+      validBody({ publicKey: publicKey.export({ type: 'spki', format: 'pem' }).toString() })
+    );
+    expect(res.status).toBe(201);
+    expect(jsonBody<{ algorithm: string }>(res).algorithm).toBe('ML-DSA-65');
+    expect((await keyRows(ctx, 'agent-one@TestHost'))[0]?.algorithm).toBe('ML-DSA-65');
+  });
+
+  it('refuses ML-DSA-44 with unsupported_algorithm', async () => {
+    const ctx = await mkServer();
+    const res = await postKeys(ctx, validBody({ algorithm: 'ML-DSA-44' }));
+    expect(res.status).toBe(400);
+    expect(jsonBody<{ code: string }>(res).code).toBe('unsupported_algorithm');
+  });
+});

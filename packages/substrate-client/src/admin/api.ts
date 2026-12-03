@@ -45,7 +45,7 @@ export interface AdminRevokeResult {
     | { readonly deactivated: false; readonly reason: string };
 }
 
-export type AdminKeyAlgorithm = 'EdDSA' | 'RS256' | 'ES256';
+export type AdminKeyAlgorithm = 'ML-DSA-65' | 'EdDSA' | 'RS256' | 'ES256';
 
 export interface AdminRegisterInput {
   readonly kid: string;
