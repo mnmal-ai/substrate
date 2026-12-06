@@ -29,4 +29,4 @@ Postgres suites skip without `POSTGRES_URL`. When it is set, they refuse any dat
 
 ## Releases
 
-Bump versions on a `release/vX.Y.Z` branch. Merging it to `main` publishes through `publish.yml` behind the protected `release` environment, then tags. Never tag or publish by hand. Until 1.0.0, prereleases go to npm's `next` tag.
+Bump versions on a `release/vX.Y.Z` branch. Merging it to `main` publishes through `publish.yml` behind the protected `release` environment, then tags. Never tag or publish by hand. A prerelease goes to npm's `next` tag, a stable version to `latest`.
