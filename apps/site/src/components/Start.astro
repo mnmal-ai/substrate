@@ -8,7 +8,7 @@ const docker = `git clone https://github.com/mnmal-ai/substrate.git
 cd substrate
 docker compose up -d
 curl --http2-prior-knowledge http://localhost:3100/health`;
-const npm = `npx @mnmal-ai/substrate@next init ~/my-substrate \\
+const npm = `npx @mnmal-ai/substrate init ~/my-substrate \\
   --yes --store=memory --plugins=
 cd ~/my-substrate
 pnpm install
@@ -20,7 +20,7 @@ set -a && source .env && set +a
   <p class="label kicker">// start</p>
   <h2 id="start-title">Get started</h2>
   <p class="lede">
-    Two ways to a running server. Releases publish on npm's <code>next</code> tag until 1.0.0.
+    Two ways to a running server.
   </p>
   <div class="ways">
     <div class="way" data-reveal>
@@ -37,7 +37,7 @@ set -a && source .env && set +a
       <p>
         Needs Node 26.13.1 or newer and pnpm. <code>substrate init</code> scaffolds a runtime
         directory, here with the memory store; for Postgres, leave out <code>--store=memory</code>
-        and follow the guide below. In your own code, <code>npm i @mnmal-ai/substrate@next</code> brings the SDK and the client.
+        and follow the guide below. In your own code, <code>npm i @mnmal-ai/substrate</code> brings the SDK and the client.
       </p>
     </div>
   </div>

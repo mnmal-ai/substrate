@@ -27,7 +27,7 @@ It is not a drop-in for any of them. Substrate serves the types you declare, not
 
 ## Quick start
 
-Two ways to a running server. Until 1.0.0, releases publish on npm's `next` tag; `latest` holds a 0.0.0 placeholder.
+Two ways to a running server.
 
 ### Docker
 
@@ -47,7 +47,7 @@ Add `-f docker-compose.yml -f docker-compose.embed.yml` for dense recall through
 Needs Node `>=26.13.1` and pnpm. `substrate init` scaffolds a runtime directory: the binary (with recall and proposals built in) and any optional plugins in one `node_modules`, and a `.env`. This one uses the memory store, which needs no database and keeps nothing across a restart:
 
 ```bash
-npx @mnmal-ai/substrate@next init ~/my-substrate --yes --store=memory --plugins= --port=3100
+npx @mnmal-ai/substrate init ~/my-substrate --yes --store=memory --plugins= --port=3100
 cd ~/my-substrate
 pnpm install
 set -a && source .env && set +a
@@ -105,10 +105,10 @@ The other worked examples, from an agent paying an invoice in one sketch to agen
 
 ## Stability
 
-Substrate is in beta (`1.0.0-beta.N`, published to npm's `next` tag). From 1.0.0-beta.1:
+Substrate follows semver from 1.0.0. Releases publish to npm's `latest` tag and prereleases to `next`. These promises have held since 1.0.0-beta.1:
 
 - **Frozen, except for additions:** the frame grammar (keys, `params`, `where` operators, walks, aggregates), the wire format of the envelope and of frame streams, the error codes, and the HTTP routes and MCP tools with their arguments. New params, operators, fields and routes may appear. Existing ones keep their meaning.
-- **A breaking change takes a deprecation:** the old form keeps working, with a warning, for at least one beta, and the [CHANGELOG](CHANGELOG.md) names it.
+- **A breaking change waits for a major release and takes a deprecation first:** the old form keeps working, with a warning, for at least one minor release, and the [CHANGELOG](CHANGELOG.md) names it.
 - **Not covered:** internal packages (everything bundled into `@mnmal-ai/substrate` but not exported from its public subpaths), the plugin runtime's internals, `substrate-tui`, diagnostic output such as `_diagnostics` plans and the storage report's wording, and performance.
 
 Upgrading from an alpha: [Upgrading to 1.0.0-beta.1](docs/upgrading-to-beta.md).
