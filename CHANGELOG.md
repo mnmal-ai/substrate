@@ -2,6 +2,10 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.0.0 (2026-12-06)
+
+The first stable release. The code is the same as 1.0.0-beta.24's. It publishes to npm's `latest` tag, which until now held a 0.0.0 placeholder, so `npm i @mnmal-ai/substrate` installs it with no `@next`. From here on, versions follow semver: the [Stability](README.md#stability) promises made at 1.0.0-beta.1 still hold, and a breaking change waits for 2.0.0.
+
 ## 1.0.0-beta.24 (2026-12-03)
 
 Changes since 1.0.0-beta.23. ML-DSA-65 (FIPS 204, post-quantum) agent keys beside Ed25519 (#378). A server older than this release drops ML-DSA rows, so once any kid is re-keyed, roll forward and never back. An agent host signing with an ML-DSA-65 key needs this release of `@mnmal-ai/substrate` too: older versions sign every key as EdDSA, so its MCP calls get a 401.
