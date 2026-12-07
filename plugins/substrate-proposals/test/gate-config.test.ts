@@ -53,7 +53,8 @@ describe('Gate', () => {
   });
   it('LIVE_PROPOSAL selects exactly the rows isLiveProposal holds live', async () => {
     const ds = new MemoryDataset({ namespace: 'app' });
-    const statuses = [undefined, null, 'awaiting', 'applied', 'rejected', 'withdrawn'];
+    // A coined word's `earned` is never a live proposal status, in the predicate or the clause.
+    const statuses = [undefined, null, 'awaiting', 'applied', 'rejected', 'withdrawn', 'earned'];
     const rows = [false, true].flatMap((applied) =>
       [false, true].flatMap((supersededByCode) =>
         [false, true].flatMap((archived) =>

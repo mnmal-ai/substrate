@@ -13,7 +13,8 @@
  *
  * ActionProposal holds the action words agents coin with `define`, whatever
  * namespace they target; only the plugin writes it, apart from an admin's
- * archive (a veto or a retire).
+ * archive (a veto or a retire). In a gated namespace a word that has earned
+ * promotion waits `earned` for `approve_proposal` on this namespace.
  *
  * `supersededByCode` mirrors TypeProposal/FieldProposal — set when a namespace
  * proposed at runtime is later added to static plugin config (`ownedNamespaces`). The proposal row stays for
@@ -28,6 +29,7 @@ import {
   ResolverFrameError,
   type Row
 } from '@mnmal-ai/substrate-types';
+import { isPrivate } from './action-layer.js';
 import {
   DEFAULT_DROP_CAPABILITY,
   DEFAULT_PROPOSE_CAPABILITY,
@@ -93,10 +95,14 @@ export function defineControlPlaneTypes(
         sketch: field.string({ indexed: false }),
         proposedBy: field.string(),
         proposedAt: field.date(),
-        status: field.enum(['pending', 'promoted', 'vetoed', 'retired', 'superseded']),
+        /** `earned`: promotion earned in a gated namespace, awaiting approval; still the proposer's alone. */
+        status: field.enum(['pending', 'earned', 'promoted', 'vetoed', 'retired', 'superseded']),
         uses: field.number(),
         lastUseAt: field.date({ nullable: true }),
         promotedAt: field.date({ nullable: true }),
+        /** Server-set: who approved an earned word, and when; null for a word promoted on evidence. */
+        decidedBy: field.string({ nullable: true }),
+        decidedAt: field.date({ nullable: true }),
         resultingSchemaVersion: field.string({ nullable: true }),
         supersededByCode: field.boolean(),
         archived: field.boolean()
@@ -184,8 +190,8 @@ function onlyArchives(params: Record<string, unknown>): boolean {
  * ActionProposal rows change only through the plugin's own writes
  * ({@link TRUSTED_WRITE}), because the action layer is built from them, and
  * through an archive by a holder of the drop capability in the row's
- * `targetNamespace`: archiving a pending word vetoes it, a promoted one
- * retires it. The row is locked from the check to the commit, and once
+ * `targetNamespace`: archiving a pending or earned word vetoes it, a promoted
+ * one retires it. The row is locked from the check to the commit, and once
  * committed goes to `archived`. Every other client create, update or delete
  * is refused. A mutate array runs per element through the guard, an array of
  * updates first locking its rows in id order; `updateMany` / `deleteMany`
@@ -225,8 +231,11 @@ function gateActionProposalWrites(
           { required: `${ns}:${dropCapability}` }
         );
       }
-      const status =
-        row.status === 'pending' ? 'vetoed' : row.status === 'promoted' ? 'retired' : row.status;
+      const status = isPrivate(row.status)
+        ? 'vetoed'
+        : row.status === 'promoted'
+          ? 'retired'
+          : row.status;
       const out = await resolver(ctx, {
         ...args,
         params: { id: row.id, archived: true, status }

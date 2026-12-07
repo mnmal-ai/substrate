@@ -1,7 +1,8 @@
 /**
  * `approve_proposal`, `reject_proposal` and `withdraw_proposal` for the
  * TypeProposal and FieldProposal rows of one namespace, and on the control
- * plane for NamespaceProposal rows.
+ * plane for NamespaceProposal rows and coined words (ActionProposal rows),
+ * which are approved once earned and otherwise only vetoed by an archive.
  *
  * Each takes the row's UUID (a short id is per type, so it could name either
  * kind), finds the row in this namespace's dataset only, locks it, takes the
@@ -20,9 +21,9 @@ import {
   ResolverFrameError,
   type Row
 } from '@mnmal-ai/substrate-types';
-import type { ProposalActionLayer } from './action-layer.js';
+import { ACTIONS_CHANNEL, type ProposalActionLayer } from './action-layer.js';
 import { makeProposePolicy } from './capability.js';
-import { writeInTx } from './engine-write.js';
+import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import {
@@ -58,7 +59,7 @@ export interface ControlDecideDeps {
   layer: () => ProposalActionLayer | undefined;
 }
 
-type Kind = 'TypeProposal' | 'FieldProposal' | 'NamespaceProposal';
+type Kind = 'TypeProposal' | 'FieldProposal' | 'NamespaceProposal' | 'ActionProposal';
 /** A decision's args, with the dataset the row was read from. */
 type Held = ResolverArgs & { dataset: Dataset };
 
@@ -68,6 +69,8 @@ interface Home {
   registryStore: RegistryStore;
   dataset: () => Dataset;
   kinds: readonly Kind[];
+  /** Thrown, when set, in place of `invalid_params` or `not_found` for an id naming no row of `kinds`. */
+  refusal?: Error;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -81,20 +84,30 @@ function homeOf(deps: DecideDeps): Home {
   };
 }
 
-function controlHome(deps: ControlDecideDeps): Home {
+function controlHome(
+  deps: ControlDecideDeps,
+  kinds: readonly Kind[] = ['NamespaceProposal', 'ActionProposal']
+): Home {
   const namespace = deps.namespace.controlNamespace;
   return {
     namespace,
     registryStore: deps.registryStore,
     dataset: () => deps.registryStore.getBinding(namespace).dataset,
-    kinds: ['NamespaceProposal']
+    kinds
   };
 }
 
-/** The proposal lock key its propose resolver takes for `row`'s name. */
+/**
+ * The proposal lock key its propose resolver takes for `row`'s name. For a
+ * word it is the type's action lock a promotion takes, under which approval
+ * checks the published cap; a define of the word's name waits on the row lock.
+ */
 function lockKeyOf(namespace: string, kind: Kind, row: Row): string {
   if (kind === 'TypeProposal') return proposalLockKey('type', namespace, String(row.typeName));
   if (kind === 'NamespaceProposal') return proposalLockKey('namespace', namespace, String(row.ns));
+  if (kind === 'ActionProposal') {
+    return proposalLockKey('action', String(row.targetNamespace), String(row.targetType));
+  }
   return proposalLockKey('field', namespace, `${String(row.targetType)}.${String(row.fieldName)}`);
 }
 
@@ -111,6 +124,7 @@ function notFound(home: Home, id: string): ResolverFrameError {
  *
  * @throws ProposalError `invalid_params` when `id` is not a UUID string
  * @throws ResolverFrameError `not_found` when no live row of `home` has it
+ * @throws `home.refusal`, when set, in place of either
  */
 async function withProposal(
   home: Home,
@@ -119,7 +133,10 @@ async function withProposal(
 ): Promise<Row> {
   const id = args.params?.id;
   if (typeof id !== 'string' || !UUID.test(id)) {
-    throw new ProposalError('invalid_params', "'id' must be the proposal's UUID", { param: 'id' });
+    throw (
+      home.refusal ??
+      new ProposalError('invalid_params', "'id' must be the proposal's UUID", { param: 'id' })
+    );
   }
   const dataset = args.dataset ?? home.dataset();
   for (const kind of home.kinds) {
@@ -131,7 +148,7 @@ async function withProposal(
       return act(kind, row, { ...args, dataset });
     });
   }
-  throw notFound(home, id);
+  throw home.refusal ?? notFound(home, id);
 }
 
 /**
@@ -151,6 +168,19 @@ function assertAwaiting(kind: Kind, row: Row): void {
     'not_awaiting',
     `${kind} ${String(row.id)} is not awaiting a decision (${state})`,
     { id: row.id, status: row.status ?? null }
+  );
+}
+
+/**
+ * @throws ProposalError `invalid_params` for a coined word: saying no to one is
+ *   an archive by the drop capability in its namespace, the veto
+ */
+function assertNotWord(kind: Kind, row: Row): void {
+  if (kind !== 'ActionProposal') return;
+  throw new ProposalError(
+    'invalid_params',
+    `ActionProposal ${String(row.id)} is a coined word, which is neither rejected nor withdrawn: an archive of its record by a holder of the drop capability in '${String(row.targetNamespace)}' vetoes it`,
+    { id: row.id }
   );
 }
 
@@ -236,6 +266,7 @@ function rejectIn(
       throw new ProposalError('reason_required', 'a rejection needs a reason', { param: 'reason' });
     }
     return withProposal(home, args, async (kind, row, held) => {
+      assertNotWord(kind, row);
       assertAwaiting(kind, row);
       return closeRow(home, ctx, held, kind, row, {
         status: 'rejected',
@@ -252,6 +283,7 @@ function rejectIn(
 function withdrawIn(home: Home): RegistryEntryResolver {
   return async (ctx, args) =>
     withProposal(home, args, async (kind, row, held) => {
+      assertNotWord(kind, row);
       if (resolveIdentity(ctx).id !== row.proposedBy) {
         throw new ProposalError(
           'not_proposer',
@@ -280,38 +312,93 @@ export function makeWithdrawProposalResolver(deps: DecideDeps): RegistryEntryRes
  * The control plane's approve and reject carry no registry policy: the
  * resolver checks the approve capability itself, where the change lands. For
  * a NamespaceProposal that is the control plane, as for proposing one, so
- * the check needs no row and runs before any lock.
+ * the check needs no row and runs before any lock; for a word it is the
+ * word's namespace, checked once its row is read.
  *
- * @throws ResolverFrameError `policy_denied` when the caller does not hold it there
+ * @returns the `policy_denied` refusal when the caller does not hold it in `ns`, else undefined
  */
-function approveCapabilityCheck(
-  deps: ControlDecideDeps
-): (ctx: RequestContext, args: ResolverArgs) => void {
-  return (ctx, args) => {
-    const capability = deps.registryStore.gate.approveCapability;
-    const ns = deps.namespace.controlNamespace;
-    const decision = makeProposePolicy(capability)({ ...ctx, namespace: ns }, args);
-    if (!decision.allow) {
-      throw new ResolverFrameError(
-        'policy_denied',
-        `deciding a namespace proposal needs '${capability}' in '${ns}': ${decision.reason ?? 'policy denied'}`,
-        { required: `${ns}:${capability}` }
-      );
-    }
-  };
+function approveDenial(
+  deps: ControlDecideDeps,
+  ctx: RequestContext,
+  args: ResolverArgs,
+  ns: string,
+  what: string
+): ResolverFrameError | undefined {
+  const capability = deps.registryStore.gate.approveCapability;
+  const decision = makeProposePolicy(capability)({ ...ctx, namespace: ns }, args);
+  if (decision.allow) return undefined;
+  return new ResolverFrameError(
+    'policy_denied',
+    `${what} needs '${capability}' in '${ns}': ${decision.reason ?? 'policy denied'}`,
+    { required: `${ns}:${capability}` }
+  );
+}
+
+/** {@link approveDenial} on the control plane, for a NamespaceProposal. */
+function controlDenial(
+  deps: ControlDecideDeps,
+  ctx: RequestContext,
+  args: ResolverArgs
+): ResolverFrameError | undefined {
+  const ns = deps.namespace.controlNamespace;
+  return approveDenial(deps, ctx, args, ns, 'deciding a namespace proposal');
 }
 
 /**
- * `_system_proposals/approve_proposal { id, reason? }` on a NamespaceProposal:
- * as `approve_proposal` in a namespace, once the approve capability check
- * passes, before any lock. Approval installs the namespace gated from birth.
+ * Publishes the earned word `row` once the caller holds the approve
+ * capability in its namespace and did not coin it. The row and its type's
+ * action lock are held; once the caller's transaction commits the word joins
+ * this engine's layer and peers are told.
+ *
+ * @throws ResolverFrameError `policy_denied` when the caller does not hold it there
+ * @throws ProposalError `self_approval`, `not_awaiting`, `pending_cap`
+ */
+async function approveWord(
+  deps: ControlDecideDeps,
+  ctx: RequestContext,
+  held: Held,
+  row: Row,
+  decision: Decision
+): Promise<Row> {
+  const ns = String(row.targetNamespace);
+  const denied = approveDenial(deps, ctx, held, ns, `approving a word in '${ns}'`);
+  if (denied !== undefined) throw denied;
+  assertNotProposer(ctx, row);
+  const layer = deps.layer();
+  if (layer === undefined) {
+    throw new ProposalError(
+      'engine_not_wired',
+      'approve_proposal runs once the plugin has started'
+    );
+  }
+  const approved = await layer.approve(row.id, decision, held.dataset);
+  await notifyAfterCommit(held, async () => {
+    layer.apply(approved);
+    await deps.namespace.pubsub.notify(ACTIONS_CHANNEL, String(approved.id));
+  });
+  return approved;
+}
+
+/**
+ * `_system_proposals/approve_proposal { id, reason? }`: on a NamespaceProposal
+ * as `approve_proposal` in a namespace, the approve capability checked on the
+ * control plane before any lock; approval installs the namespace gated from
+ * birth. On an earned word it publishes the word. A caller without the
+ * capability on the control plane can approve only a word, and is refused
+ * for any other id as it would be before the lookup.
  */
 export function makeControlApproveResolver(deps: ControlDecideDeps): RegistryEntryResolver {
-  const authorise = approveCapabilityCheck(deps);
   return async (ctx, args) => {
-    authorise(ctx, args);
+    const denied = controlDenial(deps, ctx, args);
     const reason = reasonOf(args);
-    return withProposal(controlHome(deps), args, async (kind, row, held) => {
+    const home =
+      denied === undefined
+        ? controlHome(deps)
+        : { ...controlHome(deps, ['ActionProposal']), refusal: denied };
+    return withProposal(home, args, async (kind, row, held) => {
+      if (kind === 'ActionProposal') {
+        return approveWord(deps, ctx, held, row, decisionOf(ctx, reason));
+      }
       assertAwaiting(kind, row);
       assertNotProposer(ctx, row);
       await assertNamespaceStillApplies(deps.namespace, held, row);
@@ -322,15 +409,19 @@ export function makeControlApproveResolver(deps: ControlDecideDeps): RegistryEnt
 
 /**
  * `_system_proposals/reject_proposal { id, reason }` on a NamespaceProposal,
- * once the approve capability check passes.
+ * once the approve capability check on the control plane passes. A word is
+ * refused `invalid_params`: the veto is an archive.
  */
 export function makeControlRejectResolver(deps: ControlDecideDeps): RegistryEntryResolver {
-  return rejectIn(controlHome(deps), approveCapabilityCheck(deps));
+  return rejectIn(controlHome(deps), (ctx, args) => {
+    const denied = controlDenial(deps, ctx, args);
+    if (denied !== undefined) throw denied;
+  });
 }
 
 /**
  * `_system_proposals/withdraw_proposal { id }` on a NamespaceProposal; the
- * propose policy guards it.
+ * propose policy guards it. A word is refused `invalid_params`.
  */
 export function makeControlWithdrawResolver(deps: ControlDecideDeps): RegistryEntryResolver {
   return withdrawIn(controlHome(deps));

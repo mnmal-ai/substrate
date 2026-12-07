@@ -31,6 +31,7 @@ import {
 import {
   ACTIONS_CHANNEL,
   isLapsed,
+  isPrivate,
   LAPSE_MS,
   MAX_PENDING_PER_PROPOSER,
   PLUGIN_ACTOR,
@@ -277,9 +278,9 @@ export function makeProposeActionResolver(
           throw taken('was vetoed, retired or superseded by code, and stays closed');
         }
 
-        // The name's one pending record: the proposer's own, or another proposer's
-        // lapsed word, which `nameState` reports as free and this define takes over.
-        const own = rows.find((r) => r.status === 'pending' && r.archived !== true);
+        // The name's one pending or earned record: the proposer's own, or another
+        // proposer's lapsed word, which `nameState` reports as free and this define takes over.
+        const own = rows.find((r) => isPrivate(r.status) && r.archived !== true);
         const mine = own?.proposedBy === proposer;
         const lapsed = own !== undefined && isLapsed(own, now);
         // An identical redefinition keeps the record, and its count, as it is.
@@ -302,7 +303,7 @@ export function makeProposeActionResolver(
           if (
             held === null ||
             held.id !== own.id ||
-            held.status !== 'pending' ||
+            !isPrivate(held.status) ||
             held.archived === true ||
             held.proposedBy !== own.proposedBy ||
             (!mine && !isLapsed(held, now))
@@ -342,8 +343,9 @@ export function makeProposeActionResolver(
                 ctx,
                 txArgs,
                 'updateActionProposal',
-                // A lapsed word defined again identically revives with its count;
-                // a different definition starts counting again.
+                // A lapsed word defined again identically revives with its count and
+                // status; a different definition, or a takeover, starts counting again,
+                // so an earned word goes back to pending.
                 mine && own.declJson === declJson
                   ? { id: own.id, proposedAt: now }
                   : {
@@ -351,6 +353,7 @@ export function makeProposeActionResolver(
                       declJson,
                       sketch: input.sketch,
                       proposedAt: now,
+                      status: 'pending',
                       uses: 0,
                       lastUseAt: null
                     },

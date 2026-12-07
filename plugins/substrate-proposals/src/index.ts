@@ -4,7 +4,8 @@
  * `createProposalsPlugin` wires together:
  *   - the reserved control-plane namespace (`_system_proposals`) housing the
  *     NamespaceProposal autoCRUD type + the propose_namespace mutation, and
- *     approve_proposal / reject_proposal / withdraw_proposal for its rows
+ *     approve_proposal / reject_proposal / withdraw_proposal for its rows and
+ *     for coined words
  *   - one NamespaceDefinition per user-facing owned namespace (TypeProposal +
  *     FieldProposal autoCRUD + propose_type + propose_field mutations, and
  *     approve_proposal / reject_proposal / withdraw_proposal for their rows)
@@ -387,7 +388,8 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
         dataset: controlBinding.dataset,
         pubsub: config.pubsub,
         metric: (name, payload) => ctx.metric(name, payload),
-        onSkip: (row, err) => skipped(CONTROL_NAMESPACE, row, err)
+        onSkip: (row, err) => skipped(CONTROL_NAMESPACE, row, err),
+        isGated: (ns) => registryStore.gate.isGated(ns)
       });
       // Every page: lapsed words stay live records, so their number only grows.
       const actionRows: Row[] = [];
