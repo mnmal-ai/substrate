@@ -329,6 +329,37 @@ describe('a type proposal in a gated namespace', () => {
     expect((await read(app, row.id)).status).toBe('awaiting');
   });
 
+  it('the approver needs no read where the crossRefs point; the proposer still does', async () => {
+    const datasets = [
+      new MemoryDataset({ namespace: 'app' }),
+      new MemoryDataset({ namespace: 'other' }),
+      new MemoryDataset({ namespace: '_system_proposals' })
+    ];
+    const { engine, app } = await bootGated(
+      { ownedNamespaces: ['app', 'other'], gatedNamespaces: ['app'] },
+      datasets
+    );
+    // `other` is not gated, so Carrier applies at once.
+    const carrier = await sendPropose(engine, 'Carrier', PROPOSER, {}, 'other');
+    expect(carrier.errors).toBeUndefined();
+    const fields = { t: STRING, carrier: { kind: 'crossRef', ns: 'other', type: 'Carrier' } };
+    const grantedIn = (id: string, app: string[]): Ctx => ({
+      ...as(id, []),
+      identity: { id, tokenId: id, grants: { app } }
+    });
+
+    const blind = grantedIn('blind', ['read', 'mutate', 'substrate.propose']);
+    const refused = await sendPropose(engine, 'Shipment', blind, { fields });
+    expect(refused.errors?.[0]?.message).toContain("you cannot read namespace 'other'");
+
+    const row = await propose(engine, 'Shipment', PROPOSER, { fields });
+    const approver = grantedIn('owner', ['read', 'mutate', 'substrate.approve']);
+    const env = await decide(engine, 'approve', approver, { id: row.id });
+    expect(env.errors).toBeUndefined();
+    expect(engine.schemaFor('app').types.Shipment).toBeDefined();
+    expect(await read(app, row.id)).toMatchObject({ status: 'applied', decidedBy: 'owner' });
+  });
+
   it('approval is refused when a referenced type is gone, and the row stays awaiting', async () => {
     const { engine, app, reboot } = await bootGated(GATED);
     const carrier = await propose(engine, 'Carrier');
