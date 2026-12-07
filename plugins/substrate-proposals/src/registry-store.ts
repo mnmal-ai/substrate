@@ -1,6 +1,7 @@
 import type { Dataset, EdgesStore, EngineHandle, Registry } from '@mnmal-ai/substrate-types';
 import { CONTROL_NAMESPACE } from './control-plane.js';
 import type { StorageScope } from './engine-write.js';
+import { Gate } from './gate.js';
 
 export interface NamespaceBinding {
   registry: Registry;
@@ -24,6 +25,8 @@ export interface NamespaceBinding {
   engine?: EngineHandle;
   /** True when the binding was created at runtime by `installHotAddedNamespace`. */
   hotAdded?: boolean;
+  /** True when approving a proposal for this namespace is required before it applies. */
+  gated?: boolean;
   /** The propose_namespace attempt that may still undo this binding on rollback. */
   claim?: object;
 }
@@ -38,6 +41,8 @@ export interface NamespaceBinding {
  */
 export class RegistryStore {
   private readonly bindings = new Map<string, NamespaceBinding>();
+  /** Set once by `createProposalsPlugin`; ungated until then. */
+  gate: Gate = new Gate({}, () => false);
   readonly #storageAbort = new AbortController();
   /** This plugin instance's background storage work. */
   readonly storage: StorageScope = { signal: this.#storageAbort.signal, pending: new Set() };

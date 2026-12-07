@@ -40,7 +40,14 @@ export type ProposalErrorCode =
   | 'pending_cap'
   | 'propose_action_not_alone'
   // a type proposal whose actions another type's actions chain to
-  | 'action_chained';
+  | 'action_chained'
+  // approval gate error codes
+  | 'not_awaiting'
+  | 'self_approval'
+  | 'not_proposer'
+  | 'reason_required'
+  | 'field_already_proposed'
+  | 'gated_direct_write';
 
 /**
  * Structured error for proposal operations with stable error codes.

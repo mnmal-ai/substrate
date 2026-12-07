@@ -27,7 +27,10 @@ export const ProposalsBootstrapConfigSchema = z
     proposeCapability: z.string().min(1).default('substrate.propose'),
     indexCapability: z.string().min(1).default('substrate.index'),
     // Unset: the deployment's admin capability (`SUBSTRATE_ADMIN_CAPABILITY`), else 'admin'.
-    dropCapability: z.string().min(1).optional()
+    dropCapability: z.string().min(1).optional(),
+    gatedNamespaces: z.array(z.string().min(1)).default([]),
+    gateNewNamespaces: z.boolean().default(false),
+    approveCapability: z.string().min(1).default('substrate.approve')
   })
   .strict();
 
@@ -41,6 +44,9 @@ export const bootstrap = defineBootstrap.coordinator({
       pubsub: createNoopPubSub(),
       proposeCapability: config.proposeCapability,
       indexCapability: config.indexCapability,
+      gatedNamespaces: config.gatedNamespaces,
+      gateNewNamespaces: config.gateNewNamespaces,
+      approveCapability: config.approveCapability,
       ...dropCapabilityOf(config.dropCapability, process.env)
     })
 });

@@ -76,6 +76,15 @@ export interface ProposalsPluginConfig {
    */
   datasetFor?: (ns: string) => Dataset | undefined;
 
+  /** Namespaces whose proposals await approval before applying; '*' means every owned or hot-added namespace. */
+  gatedNamespaces?: string[];
+
+  /** Whether a namespace born from an approved `propose_namespace` is itself gated. Defaults to false. */
+  gateNewNamespaces?: boolean;
+
+  /** Capability that approves or rejects a proposal. Defaults to `'substrate.approve'`. */
+  approveCapability?: string;
+
   /** The clock coined action words are stamped and lapsed by. Defaults to `() => new Date()`. */
   now?: () => Date;
 }

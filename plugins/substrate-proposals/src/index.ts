@@ -40,6 +40,7 @@ import {
 } from './capability.js';
 import type { ProposalsPluginConfig } from './config.js';
 import { CONTROL_NAMESPACE, defineControlPlaneTypes } from './control-plane.js';
+import { Gate } from './gate.js';
 import {
   namespaceDropParticipant,
   reconcileClusterNamespaces,
@@ -85,6 +86,15 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
   const policy = makeProposePolicy(capability);
   const indexCapability = config.indexCapability ?? DEFAULT_INDEX_CAPABILITY;
   const dropCapability = config.dropCapability;
+  registryStore.gate = new Gate(
+    config,
+    (ns) => registryStore.has(ns) && registryStore.getBinding(ns).gated === true
+  );
+  if (capability === '' && registryStore.gate.configured) {
+    throw new Error(
+      'gatedNamespaces needs a proposeCapability: an empty proposeCapability leaves proposing open to everyone, so nothing would be held for approval'
+    );
+  }
   const now = config.now ?? ((): Date => new Date());
   // Built from the ActionProposal records in onStart.
   let actionLayer: ProposalActionLayer | undefined;
@@ -288,6 +298,9 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       });
 
       const allNs = [...config.ownedNamespaces, ...hotAddedNamespaces];
+      for (const name of registryStore.gate.unmatched(allNs)) {
+        log(`gatedNamespaces names '${name}', which is not an owned or hot-added namespace`);
+      }
       for (const ns of allNs) {
         // Wire schema-cache invalidation BEFORE reconcile / any later
         // applyType / applyField call.

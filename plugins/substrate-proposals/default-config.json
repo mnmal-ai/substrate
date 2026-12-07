@@ -1,5 +1,8 @@
 {
   "ownedNamespaces": [],
   "proposeCapability": "substrate.propose",
-  "indexCapability": "substrate.index"
+  "indexCapability": "substrate.index",
+  "gatedNamespaces": [],
+  "gateNewNamespaces": false,
+  "approveCapability": "substrate.approve"
 }

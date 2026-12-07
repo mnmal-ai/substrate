@@ -1,0 +1,49 @@
+/** Opt-in approval gate: which namespaces hold proposals for approval before they apply. */
+
+export const DEFAULT_APPROVE_CAPABILITY = 'substrate.approve';
+
+/** The reserved control-plane namespace, which is never gated. */
+const CONTROL_PLANE = '_system_proposals';
+
+export type ProposalStatus = 'awaiting' | 'applied' | 'rejected' | 'withdrawn';
+
+export interface GateConfig {
+  /** Namespaces whose proposals await approval; '*' means every owned or hot-added namespace. */
+  gatedNamespaces?: readonly string[];
+  gateNewNamespaces?: boolean;
+  approveCapability?: string;
+}
+
+export class Gate {
+  readonly approveCapability: string;
+  readonly gateNewNamespaces: boolean;
+  readonly configured: boolean;
+  readonly #listed: ReadonlySet<string>;
+
+  constructor(
+    config: GateConfig,
+    private readonly bornGated: (ns: string) => boolean
+  ) {
+    this.#listed = new Set(config.gatedNamespaces ?? []);
+    this.approveCapability = config.approveCapability ?? DEFAULT_APPROVE_CAPABILITY;
+    this.gateNewNamespaces = config.gateNewNamespaces ?? false;
+    this.configured = this.#listed.size > 0 || this.gateNewNamespaces;
+  }
+
+  /** True when config lists `ns` or '*', or `bornGated(ns)`. Never true for the control plane. */
+  isGated(ns: string): boolean {
+    if (ns === CONTROL_PLANE) return false;
+    return this.#listed.has('*') || this.#listed.has(ns) || this.bornGated(ns);
+  }
+
+  /** Listed names that are neither '*' nor in `known`. */
+  unmatched(known: Iterable<string>): string[] {
+    const seen = new Set(known);
+    return [...this.#listed].filter((n) => n !== '*' && !seen.has(n));
+  }
+}
+
+/** Whether a stored proposal row still holds its name: not archived, not rejected, not withdrawn. */
+export function blocksName(row: Record<string, unknown>): boolean {
+  return row.archived !== true && row.status !== 'rejected' && row.status !== 'withdrawn';
+}
