@@ -139,29 +139,41 @@ const BENIGN_PROPOSAL_FIELDS = new Set([
  * @throws ResolverFrameError `client_supplied_server_field` from an update that sets it
  */
 export function stampProposedBy(registry: Registry, types: readonly string[]): void {
+  wrapProposalWrites(registry, types, (ctx, args, isCreate) => {
+    const params = args.params ?? {};
+    if (isCreate) {
+      return { ...args, params: { ...params, proposedBy: resolveIdentity(ctx).id } };
+    }
+    if (params.proposedBy !== undefined) {
+      throw new ResolverFrameError(
+        CLIENT_SUPPLIED_SERVER_FIELD,
+        "Cannot supply server-controlled field 'proposedBy' on update",
+        { field: 'proposedBy', phase: 'update' }
+      );
+    }
+    return args;
+  });
+}
+
+/**
+ * Replaces each `create<Type>` and `update<Type>` entry of `types` so that
+ * `transform` runs on the args of the single resolver and of every element of
+ * a mutate array; a throw from an array element is reported against its index.
+ */
+function wrapProposalWrites(
+  registry: Registry,
+  types: readonly string[],
+  transform: (ctx: RequestContext, args: ResolverArgs, isCreate: boolean) => ResolverArgs
+): void {
   for (const type of types) {
     for (const key of [`create${type}`, `update${type}`]) {
       const entry = registry.get(key);
       if (entry === undefined) continue;
       const { resolver, batch } = entry;
       const isCreate = key.startsWith('create');
-      const stamped = (ctx: RequestContext, args: ResolverArgs): ResolverArgs => {
-        const params = args.params ?? {};
-        if (isCreate) {
-          return { ...args, params: { ...params, proposedBy: resolveIdentity(ctx).id } };
-        }
-        if (params.proposedBy !== undefined) {
-          throw new ResolverFrameError(
-            CLIENT_SUPPLIED_SERVER_FIELD,
-            "Cannot supply server-controlled field 'proposedBy' on update",
-            { field: 'proposedBy', phase: 'update' }
-          );
-        }
-        return args;
-      };
       registry.replace(key, {
         ...entry,
-        resolver: (ctx, args) => resolver(ctx, stamped(ctx, args)),
+        resolver: (ctx, args) => resolver(ctx, transform(ctx, args, isCreate)),
         ...(batch === undefined
           ? {}
           : {
@@ -170,7 +182,7 @@ export function stampProposedBy(registry: Registry, types: readonly string[]): v
                   ctx,
                   list.map((args, i) => {
                     try {
-                      return stamped(ctx, args);
+                      return transform(ctx, args, isCreate);
                     } catch (err) {
                       throw new BatchElementError(i, err);
                     }
@@ -197,8 +209,8 @@ export const DECISION_FIELDS = [
  * carries TRUSTED_WRITE.
  */
 export function guardDecisionFields(registry: Registry, types: readonly string[]): void {
-  const check = (args: ResolverArgs): void => {
-    if ((args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true) return;
+  wrapProposalWrites(registry, types, (_ctx, args) => {
+    if ((args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true) return args;
     const params = args.params ?? {};
     for (const field of DECISION_FIELDS) {
       if (params[field] === undefined) continue;
@@ -208,37 +220,8 @@ export function guardDecisionFields(registry: Registry, types: readonly string[]
         { field }
       );
     }
-  };
-  for (const type of types) {
-    for (const key of [`create${type}`, `update${type}`]) {
-      const entry = registry.get(key);
-      if (entry === undefined) continue;
-      const { resolver, batch } = entry;
-      registry.replace(key, {
-        ...entry,
-        resolver: (ctx, args) => {
-          check(args);
-          return resolver(ctx, args);
-        },
-        ...(batch === undefined
-          ? {}
-          : {
-              batch: (ctx, list) =>
-                batch(
-                  ctx,
-                  list.map((args, i) => {
-                    try {
-                      check(args);
-                      return args;
-                    } catch (err) {
-                      throw new BatchElementError(i, err);
-                    }
-                  })
-                )
-            })
-      });
-    }
-  }
+    return args;
+  });
 }
 
 /**
