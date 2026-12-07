@@ -22,7 +22,7 @@ import type {
 } from '@mnmal-ai/substrate-types';
 import { canonicalVocabValue } from '@mnmal-ai/substrate-types';
 import { extractClientIp, jsonResponse } from '../routes/helpers.js';
-import { AUDIT_ID_LIMIT, PROPOSAL_RECORD_TYPES } from './backfill-field.js';
+import { AUDIT_ID_LIMIT, gateFieldRefusal, PROPOSAL_RECORD_TYPES } from './backfill-field.js';
 import { buildAuditRow } from './install.js';
 import { AUDIT_EVENT_TYPE, SYSTEM_NAMESPACE } from './types.js';
 import { migrateFieldValues, scanNonconforming, type ValueMap } from './value-map-migration.js';
@@ -64,6 +64,8 @@ export function normaliseVocabRoute(deps: NormaliseVocabRouteDeps): HttpHandler 
         message: '_system cannot be normalised'
       });
     }
+    const gateField = gateFieldRefusal(type, field, 'normalised');
+    if (gateField !== undefined) return gateField;
     if (PROPOSAL_RECORD_TYPES.has(type) && deps.storeAdmin?.(req) !== true) {
       return jsonResponse(403, { code: 'forbidden', required: '*:admin' });
     }

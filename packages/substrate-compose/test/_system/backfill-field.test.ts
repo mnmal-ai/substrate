@@ -7,7 +7,7 @@ import type {
   SubstrateResponse
 } from '@mnmal-ai/substrate-types';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { backfillFieldRoute } from '../../src/_system/backfill-field.js';
+import { backfillFieldRoute, PROPOSAL_GATE_FIELDS } from '../../src/_system/backfill-field.js';
 import { AUDIT_EVENT_TYPE, SYSTEM_NAMESPACE } from '../../src/_system/types.js';
 
 const resolution: FieldDef = {
@@ -18,6 +18,8 @@ const resolution: FieldDef = {
   enum: ['completed', 'wont_do', 'superseded'],
   aliases: { shipped: 'completed' }
 };
+const bool: FieldDef = { kind: 'scalar', type: 'boolean', indexed: true };
+const text: FieldDef = { kind: 'scalar', type: 'string', indexed: true, nullable: true };
 const schema: Schema = {
   schemaVersion: 'v',
   mutations: {},
@@ -26,10 +28,36 @@ const schema: Schema = {
       fields: {
         resolution,
         title: { kind: 'scalar', type: 'string', indexed: true },
+        status: text,
         shortId: { kind: 'scalar', type: 'number', indexed: true, readonly: true }
+      }
+    },
+    TypeProposal: {
+      fields: {
+        typeName: { kind: 'scalar', type: 'string', indexed: true },
+        proposedReason: { kind: 'scalar', type: 'string', indexed: false },
+        applied: bool,
+        archived: bool,
+        supersededByCode: bool,
+        status: { ...text, enum: ['awaiting', 'applied', 'rejected', 'withdrawn'] },
+        decidedBy: text,
+        decidedAt: { kind: 'scalar', type: 'date', indexed: true, nullable: true },
+        decisionReason: text,
+        gated: { ...bool, nullable: true }
       }
     }
   }
+};
+/** A value each liveness or decision field would take to make a proposal look approved. */
+const FORGED: Record<string, unknown> = {
+  applied: true,
+  archived: true,
+  supersededByCode: true,
+  status: 'applied',
+  decidedBy: 'forger',
+  decidedAt: '2026-10-03T00:00:00.000Z',
+  decisionReason: 'forged',
+  gated: true
 };
 
 function req(body: unknown): SubstrateRequest {
@@ -71,6 +99,21 @@ describe('backfillFieldRoute', () => {
       ],
       { identity: { kind: 'agent', id: 'seed' }, now: past }
     );
+    await ns.write(
+      'TypeProposal',
+      [
+        {
+          id: 'p',
+          typeName: 'Shipment',
+          proposedReason: 'r',
+          applied: false,
+          archived: false,
+          supersededByCode: false,
+          status: 'awaiting'
+        }
+      ],
+      { identity: { kind: 'agent', id: 'seed' }, now: past }
+    );
     handler = backfillFieldRoute({
       resolveDataset: (n) => (n === 'journal' ? ns : n === SYSTEM_NAMESPACE ? substrate : null),
       schemaFor: (n) => (n === 'journal' ? schema : null),
@@ -93,6 +136,58 @@ describe('backfillFieldRoute', () => {
     storeAdmin = true;
     const ok = await handler(req({ ...base, type: 'TypeProposal', values: { a: 'x' } }));
     expect(ok.status).not.toBe(403);
+  });
+
+  it('names exactly the liveness and decision fields of a proposal record', () => {
+    expect([...PROPOSAL_GATE_FIELDS].sort()).toEqual(Object.keys(FORGED).sort());
+  });
+
+  it.each(Object.entries(FORGED))(
+    'refuses %s on a proposal record even to a caller with admin everywhere, dry run or not',
+    async (field, value) => {
+      storeAdmin = true;
+      const before = { ...(await ns.read('TypeProposal', { id: 'p' })).rows[0] };
+      for (const apply of [false, true]) {
+        const res = await handler(
+          req({
+            namespace: 'journal',
+            type: 'TypeProposal',
+            field,
+            values: { p: value },
+            overwrite: true,
+            apply
+          })
+        );
+        expect(res.status).toBe(403);
+        expect(json(res)).toMatchObject({ code: 'forbidden_field' });
+      }
+      expect({ ...(await ns.read('TypeProposal', { id: 'p' })).rows[0] }).toEqual(before);
+      expect(await substrate.read(AUDIT_EVENT_TYPE, {})).toMatchObject({ rows: [] });
+    }
+  );
+
+  it('still writes another field of a proposal record for a caller with admin everywhere', async () => {
+    storeAdmin = true;
+    const res = await handler(
+      req({
+        namespace: 'journal',
+        type: 'TypeProposal',
+        field: 'proposedReason',
+        values: { p: 'clearer' },
+        overwrite: true,
+        apply: true
+      })
+    );
+    expect(res.status).toBe(200);
+    expect((await ns.read('TypeProposal', { id: 'p' })).rows[0]?.proposedReason).toBe('clearer');
+  });
+
+  it('writes a field named like a decision field on a type that is not a proposal record', async () => {
+    const res = await handler(
+      req({ ...base, field: 'status', values: { a: 'done' }, apply: true })
+    );
+    expect(res.status).toBe(200);
+    expect((await ns.read('Todo', { id: 'a' })).rows[0]?.status).toBe('done');
   });
 
   it('dry-runs by default: counts, missing ids and kept values, nothing written', async () => {
