@@ -213,6 +213,31 @@ describe('a field proposal in a gated namespace', () => {
     expect(narrowed.status).toBe('awaiting');
   });
 
+  it('a same-spec proposal returns the row that applied the field, not a rejected or awaiting one', async () => {
+    const { engine } = await boot(GATED);
+    const wide = { kind: 'scalar', type: 'string', enum: ['a', 'b'] };
+    const narrow = {
+      fieldName: 'level',
+      fieldSpec: { ...wide, enum: ['a'] },
+      valueMap: { b: 'a' }
+    };
+    const rejected = await proposeField(engine, { fieldName: 'level', fieldSpec: wide });
+    expect(
+      (await decide(engine, 'reject', APPROVER, { id: rejected.id, reason: 'no' })).errors
+    ).toBeUndefined();
+    const approved = await proposeField(engine, { fieldName: 'level', fieldSpec: wide });
+    expect((await decide(engine, 'approve', APPROVER, { id: approved.id })).errors).toBeUndefined();
+    // Newer rows for the field that did not make it so: a rejected narrowing, then an awaiting one.
+    const refused = await proposeField(engine, narrow);
+    expect(
+      (await decide(engine, 'reject', APPROVER, { id: refused.id, reason: 'no' })).errors
+    ).toBeUndefined();
+    await proposeField(engine, narrow);
+
+    const same = await proposeField(engine, { fieldName: 'level', fieldSpec: wide });
+    expect(same).toMatchObject({ id: approved.id, status: 'applied', applied: true });
+  });
+
   it('a gated value map rewrites nothing until approval', async () => {
     const { engine, app } = await boot(GATED);
     const row = await proposeField(engine, {
@@ -349,6 +374,27 @@ describe('a field proposal in a gated namespace', () => {
 
     const again = await proposeField(engine, { fieldName: 'owner', fieldSpec: OWNER });
     expect(again.status).toBe('awaiting');
+  });
+
+  it('approval re-checks the map against the vocabulary as it is then', async () => {
+    const { engine, app, reboot } = await boot(GATED);
+    const row = await proposeField(engine, {
+      fieldName: 'status',
+      fieldSpec: NARROW,
+      valueMap: { doing: 'open' }
+    });
+    // Task redefined without 'doing', past the engine; the stored 'doing' row stays.
+    const moved = { ...STATUS, enum: ['open', 'done', 'blocked'] };
+    await app.write('TypeProposal', [
+      { id: 'task', fieldsJson: JSON.stringify({ status: moved }) }
+    ]);
+    const restarted = await reboot();
+    expect(vocabulary(restarted)).toEqual(moved.enum);
+    const env = await decide(restarted, 'approve', APPROVER, { id: row.id });
+    expect(env.errors?.[0]?.code).toBe('invalid_params');
+    expect(env.errors?.[0]?.message).toContain("valueMap key 'doing'");
+    expect((await read(app, row.id)).status).toBe('awaiting');
+    expect(await statuses(app)).toEqual(['doing', 'done', 'open']);
   });
 
   it('approval is refused when the target type is gone', async () => {

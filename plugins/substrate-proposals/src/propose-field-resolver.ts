@@ -277,13 +277,16 @@ async function proposeFieldLocked(
   // Step 3 — check if the target already has this field
   const existingFieldDef = entry.fields[fieldName];
   if (existingFieldDef !== undefined && sameSpec(existingFieldDef, fieldSpec)) {
-    // Idempotent noop — look up the prior FieldProposal row
+    // Idempotent noop — look up the FieldProposal row that applied the field
+    // (not an awaiting, rejected or withdrawn one)
     const priorResult = await args.dataset.read('FieldProposal', {
       where: {
         AND: [
           { targetType: { eq: targetType } },
           { fieldName: { eq: fieldName } },
-          { archived: { eq: false } }
+          { archived: { eq: false } },
+          { applied: { eq: true } },
+          { OR: [{ status: { eq: null } }, { status: { eq: 'applied' } }] }
         ]
       },
       limit: 1
@@ -430,8 +433,9 @@ export function assertFieldStillApplies(deps: ProposeFieldResolverDeps, row: Row
 }
 
 /**
- * Applies the stored FieldProposal `row`: runs the value-map rewrite when the
- * row has one and the field it narrows exists, then steps 5 to 8. Returns the
+ * Applies the stored FieldProposal `row`: when the row has a value map and
+ * the field it narrows exists, checks the map's shape against that field and
+ * runs the rewrite; then steps 5 to 8. Returns the
  * row, with `migration` when a rewrite ran. The caller holds the field's
  * proposal lock and has run {@link assertFieldStillApplies}. A rewrite that
  * refuses is refused with the migration's own code; its message and details
@@ -439,7 +443,8 @@ export function assertFieldStillApplies(deps: ProposeFieldResolverDeps, row: Row
  * code alone.
  *
  * @throws ProposalError `destructive_change_required` when the field now
- *   exists with another spec and the row has no map that narrows it
+ *   exists with another spec and the row has no map that narrows it, or
+ *   `invalid_params` when the map no longer fits the field's vocabularies
  * @throws ResolverFrameError `unmapped_source_values`,
  *   `target_outside_new_vocabulary`, `target_violates_current_gate` or
  *   `verification_failed` when the rewrite refuses
@@ -456,6 +461,8 @@ export async function applyFieldRow(
   const narrowing = narrowingOf(targetType, fieldName, existing, fieldSpec, valueMap);
   let migration: MigrationResult | null = null;
   if (narrowing !== null) {
+    // Against the field as it is now, which may have moved since the proposal.
+    assertValueMapShape(narrowing.oldEnum, narrowing.newEnum, narrowing.map);
     try {
       migration = await rewrite(deps, args.dataset, targetType, fieldName, narrowing);
     } catch (err) {
