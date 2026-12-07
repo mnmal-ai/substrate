@@ -68,6 +68,11 @@ export const LIVE_STATUS: WhereClause = {
   OR: [{ status: { eq: null } }, { status: { eq: 'applied' } }]
 };
 
+/** The NamespaceProposal rows boot installs, and the only ones that stand behind a namespace. */
+export const LIVE_NAMESPACE: WhereClause = {
+  AND: [{ applied: { eq: true } }, { archived: { eq: false } }, LIVE_STATUS]
+};
+
 /** `isLiveProposal` (row-lock.ts) as a where clause: the TypeProposal and FieldProposal rows boot replays. */
 export const LIVE_PROPOSAL: WhereClause = {
   AND: [

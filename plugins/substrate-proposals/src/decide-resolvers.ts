@@ -1,6 +1,7 @@
 /**
  * `approve_proposal`, `reject_proposal` and `withdraw_proposal` for the
- * TypeProposal and FieldProposal rows of one namespace.
+ * TypeProposal and FieldProposal rows of one namespace, and on the control
+ * plane for NamespaceProposal rows.
  *
  * Each takes the row's UUID (a short id is per type, so it could name either
  * kind), finds the row in this namespace's dataset only, locks it, takes the
@@ -19,6 +20,8 @@ import {
   ResolverFrameError,
   type Row
 } from '@mnmal-ai/substrate-types';
+import type { ProposalActionLayer } from './action-layer.js';
+import { makeProposePolicy } from './capability.js';
 import { writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
@@ -27,6 +30,11 @@ import {
   assertFieldStillApplies,
   type ProposeFieldResolverDeps
 } from './propose-field-resolver.js';
+import {
+  applyNamespaceRow,
+  assertNamespaceStillApplies,
+  type ProposeNamespaceResolverDeps
+} from './propose-namespace-resolver.js';
 import {
   applyTypeRow,
   assertTypeStillApplies,
@@ -43,35 +51,69 @@ export interface DecideDeps {
   field: ProposeFieldResolverDeps;
 }
 
-type Kind = 'TypeProposal' | 'FieldProposal';
+/** The control plane's decide resolvers; `layer` is the coined-word layer, built at start. */
+export interface ControlDecideDeps {
+  namespace: ProposeNamespaceResolverDeps;
+  registryStore: RegistryStore;
+  layer: () => ProposalActionLayer | undefined;
+}
+
+type Kind = 'TypeProposal' | 'FieldProposal' | 'NamespaceProposal';
 /** A decision's args, with the dataset the row was read from. */
 type Held = ResolverArgs & { dataset: Dataset };
 
+/** Where a decision finds its rows: the namespace holding them, its dataset, and their kinds. */
+interface Home {
+  namespace: string;
+  registryStore: RegistryStore;
+  dataset: () => Dataset;
+  kinds: readonly Kind[];
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function homeOf(deps: DecideDeps): Home {
+  return {
+    namespace: deps.namespace,
+    registryStore: deps.registryStore,
+    dataset: () => deps.type.dataset,
+    kinds: ['TypeProposal', 'FieldProposal']
+  };
+}
+
+function controlHome(deps: ControlDecideDeps): Home {
+  const namespace = deps.namespace.controlNamespace;
+  return {
+    namespace,
+    registryStore: deps.registryStore,
+    dataset: () => deps.registryStore.getBinding(namespace).dataset,
+    kinds: ['NamespaceProposal']
+  };
+}
 
 /** The proposal lock key its propose resolver takes for `row`'s name. */
 function lockKeyOf(namespace: string, kind: Kind, row: Row): string {
-  return kind === 'TypeProposal'
-    ? proposalLockKey('type', namespace, String(row.typeName))
-    : proposalLockKey('field', namespace, `${String(row.targetType)}.${String(row.fieldName)}`);
+  if (kind === 'TypeProposal') return proposalLockKey('type', namespace, String(row.typeName));
+  if (kind === 'NamespaceProposal') return proposalLockKey('namespace', namespace, String(row.ns));
+  return proposalLockKey('field', namespace, `${String(row.targetType)}.${String(row.fieldName)}`);
 }
 
-function notFound(id: string): ResolverFrameError {
-  return new ResolverFrameError('not_found', `no TypeProposal or FieldProposal with id '${id}'`, {
+function notFound(home: Home, id: string): ResolverFrameError {
+  return new ResolverFrameError('not_found', `no ${home.kinds.join(' or ')} with id '${id}'`, {
     field: 'id'
   });
 }
 
 /**
- * Runs `act` on the proposal row `args.params.id` names in this namespace,
- * found as TypeProposal then FieldProposal, locked, and read again under its
- * proposal lock; `act` gets the args with the dataset it was read from.
+ * Runs `act` on the proposal row `args.params.id` names in `home`, found as
+ * each of its kinds in turn, locked, and read again under its proposal lock;
+ * `act` gets the args with the dataset it was read from.
  *
  * @throws ProposalError `invalid_params` when `id` is not a UUID string
- * @throws ResolverFrameError `not_found` when no live row of this namespace has it
+ * @throws ResolverFrameError `not_found` when no live row of `home` has it
  */
 async function withProposal(
-  deps: DecideDeps,
+  home: Home,
   args: ResolverArgs,
   act: (kind: Kind, row: Row, held: Held) => Promise<Row>
 ): Promise<Row> {
@@ -79,17 +121,17 @@ async function withProposal(
   if (typeof id !== 'string' || !UUID.test(id)) {
     throw new ProposalError('invalid_params', "'id' must be the proposal's UUID", { param: 'id' });
   }
-  const dataset = args.dataset ?? deps.type.dataset;
-  for (const kind of ['TypeProposal', 'FieldProposal'] as const) {
+  const dataset = args.dataset ?? home.dataset();
+  for (const kind of home.kinds) {
     const found = await lockedRow(kind, id, dataset);
     if (found === null) continue;
-    return withProposalLock(dataset, lockKeyOf(deps.namespace, kind, found), async () => {
+    return withProposalLock(dataset, lockKeyOf(home.namespace, kind, found), async () => {
       const row = (await dataset.read(kind, { id: found.id, includeDeleted: false })).rows[0];
-      if (row === undefined) throw notFound(id);
+      if (row === undefined) throw notFound(home, id);
       return act(kind, row, { ...args, dataset });
     });
   }
-  throw notFound(id);
+  throw notFound(home, id);
 }
 
 /**
@@ -132,18 +174,29 @@ function decisionOf(ctx: RequestContext, reason: string | undefined): Decision {
 
 /** Writes `patch` onto `row` as the plugin's own update, past the update policy; the row as stored. */
 async function closeRow(
-  deps: DecideDeps,
+  home: Home,
   ctx: RequestContext,
   held: Held,
   kind: Kind,
   row: Row,
   patch: Record<string, unknown>
 ): Promise<Row> {
-  const registry = deps.registryStore.getBinding(deps.namespace).registry;
+  const registry = home.registryStore.getBinding(home.namespace).registry;
   await writeInTx(registry, ctx, held, `update${kind}`, { id: row.id, ...patch }, true, true);
   const stored = (await held.dataset.read(kind, { id: row.id })).rows[0];
   if (stored === undefined) throw new Error(`${kind} row ${String(row.id)} not found after update`);
   return stored;
+}
+
+/** @throws ProposalError `self_approval` when the caller's key proposed `row`, whatever it holds */
+function assertNotProposer(ctx: RequestContext, row: Row): void {
+  if (resolveIdentity(ctx).id === row.proposedBy) {
+    throw new ProposalError(
+      'self_approval',
+      'a proposal cannot be approved by the key that proposed it',
+      { id: row.id }
+    );
+  }
 }
 
 /**
@@ -155,17 +208,9 @@ async function closeRow(
 export function makeApproveProposalResolver(deps: DecideDeps): RegistryEntryResolver {
   return async (ctx, args) => {
     const reason = reasonOf(args);
-    return withProposal(deps, args, async (kind, row, held) => {
+    return withProposal(homeOf(deps), args, async (kind, row, held) => {
       assertAwaiting(kind, row);
-      if (resolveIdentity(ctx).id === row.proposedBy) {
-        throw new ProposalError(
-          'self_approval',
-          'a proposal cannot be approved by the key that proposed it',
-          {
-            id: row.id
-          }
-        );
-      }
+      assertNotProposer(ctx, row);
       if (kind === 'TypeProposal') {
         assertTypeStillApplies(deps.type, row);
         return applyTypeRow(deps.type, ctx, held, row, decisionOf(ctx, reason));
@@ -176,16 +221,23 @@ export function makeApproveProposalResolver(deps: DecideDeps): RegistryEntryReso
   };
 }
 
-/** `reject_proposal { id, reason }`: the row ends `rejected`, frees its name, and stays for the record. */
-export function makeRejectProposalResolver(deps: DecideDeps): RegistryEntryResolver {
+/**
+ * `reject_proposal { id, reason }` in `home`, once `authorise` passes: the row
+ * ends `rejected`, frees its name, and stays for the record.
+ */
+function rejectIn(
+  home: Home,
+  authorise: (ctx: RequestContext, args: ResolverArgs) => void = () => {}
+): RegistryEntryResolver {
   return async (ctx, args) => {
     const reason = reasonOf(args);
     if (reason === undefined || reason.trim() === '') {
       throw new ProposalError('reason_required', 'a rejection needs a reason', { param: 'reason' });
     }
-    return withProposal(deps, args, async (kind, row, held) => {
+    return withProposal(home, args, async (kind, row, held) => {
+      authorise(ctx, held);
       assertAwaiting(kind, row);
-      return closeRow(deps, ctx, held, kind, row, {
+      return closeRow(home, ctx, held, kind, row, {
         status: 'rejected',
         ...decisionOf(ctx, reason)
       });
@@ -193,10 +245,13 @@ export function makeRejectProposalResolver(deps: DecideDeps): RegistryEntryResol
   };
 }
 
-/** `withdraw_proposal { id }`: by the proposer's key only; the row ends `withdrawn` and frees its name. */
-export function makeWithdrawProposalResolver(deps: DecideDeps): RegistryEntryResolver {
+/**
+ * `withdraw_proposal { id }` in `home`: by the proposer's key only; the row
+ * ends `withdrawn` and frees its name.
+ */
+function withdrawIn(home: Home): RegistryEntryResolver {
   return async (ctx, args) =>
-    withProposal(deps, args, async (kind, row, held) => {
+    withProposal(home, args, async (kind, row, held) => {
       if (resolveIdentity(ctx).id !== row.proposedBy) {
         throw new ProposalError(
           'not_proposer',
@@ -207,6 +262,75 @@ export function makeWithdrawProposalResolver(deps: DecideDeps): RegistryEntryRes
         );
       }
       assertAwaiting(kind, row);
-      return closeRow(deps, ctx, held, kind, row, { status: 'withdrawn' });
+      return closeRow(home, ctx, held, kind, row, { status: 'withdrawn' });
     });
+}
+
+/** `reject_proposal { id, reason }`: the row ends `rejected`, frees its name, and stays for the record. */
+export function makeRejectProposalResolver(deps: DecideDeps): RegistryEntryResolver {
+  return rejectIn(homeOf(deps));
+}
+
+/** `withdraw_proposal { id }`: by the proposer's key only; the row ends `withdrawn` and frees its name. */
+export function makeWithdrawProposalResolver(deps: DecideDeps): RegistryEntryResolver {
+  return withdrawIn(homeOf(deps));
+}
+
+/**
+ * The control plane's approve and reject carry no registry policy: the
+ * resolver checks the approve capability itself, where the change lands. For
+ * a NamespaceProposal that is the control plane, as for proposing one.
+ *
+ * @throws ResolverFrameError `policy_denied` when the caller does not hold it there
+ */
+function approveCapabilityCheck(
+  deps: ControlDecideDeps
+): (ctx: RequestContext, args: ResolverArgs) => void {
+  return (ctx, args) => {
+    const capability = deps.registryStore.gate.approveCapability;
+    const ns = deps.namespace.controlNamespace;
+    const decision = makeProposePolicy(capability)({ ...ctx, namespace: ns }, args);
+    if (!decision.allow) {
+      throw new ResolverFrameError(
+        'policy_denied',
+        `deciding a namespace proposal needs '${capability}' in '${ns}': ${decision.reason ?? 'policy denied'}`,
+        { required: `${ns}:${capability}` }
+      );
+    }
+  };
+}
+
+/**
+ * `_system_proposals/approve_proposal { id, reason? }` on a NamespaceProposal:
+ * as `approve_proposal` in a namespace, once the approve capability check
+ * passes. Approval installs the namespace gated from birth.
+ */
+export function makeControlApproveResolver(deps: ControlDecideDeps): RegistryEntryResolver {
+  const authorise = approveCapabilityCheck(deps);
+  return async (ctx, args) => {
+    const reason = reasonOf(args);
+    return withProposal(controlHome(deps), args, async (kind, row, held) => {
+      authorise(ctx, held);
+      assertAwaiting(kind, row);
+      assertNotProposer(ctx, row);
+      await assertNamespaceStillApplies(deps.namespace, held, row);
+      return applyNamespaceRow(deps.namespace, ctx, held, row, decisionOf(ctx, reason));
+    });
+  };
+}
+
+/**
+ * `_system_proposals/reject_proposal { id, reason }` on a NamespaceProposal,
+ * once the approve capability check passes.
+ */
+export function makeControlRejectResolver(deps: ControlDecideDeps): RegistryEntryResolver {
+  return rejectIn(controlHome(deps), approveCapabilityCheck(deps));
+}
+
+/**
+ * `_system_proposals/withdraw_proposal { id }` on a NamespaceProposal; the
+ * propose policy guards it.
+ */
+export function makeControlWithdrawResolver(deps: ControlDecideDeps): RegistryEntryResolver {
+  return withdrawIn(controlHome(deps));
 }

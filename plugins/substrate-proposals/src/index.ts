@@ -3,7 +3,8 @@
  *
  * `createProposalsPlugin` wires together:
  *   - the reserved control-plane namespace (`_system_proposals`) housing the
- *     NamespaceProposal autoCRUD type + the propose_namespace mutation
+ *     NamespaceProposal autoCRUD type + the propose_namespace mutation, and
+ *     approve_proposal / reject_proposal / withdraw_proposal for its rows
  *   - one NamespaceDefinition per user-facing owned namespace (TypeProposal +
  *     FieldProposal autoCRUD + propose_type + propose_field mutations, and
  *     approve_proposal / reject_proposal / withdraw_proposal for their rows)
@@ -43,6 +44,9 @@ import type { ProposalsPluginConfig } from './config.js';
 import { CONTROL_NAMESPACE, defineControlPlaneTypes } from './control-plane.js';
 import {
   makeApproveProposalResolver,
+  makeControlApproveResolver,
+  makeControlRejectResolver,
+  makeControlWithdrawResolver,
   makeRejectProposalResolver,
   makeWithdrawProposalResolver
 } from './decide-resolvers.js';
@@ -189,21 +193,40 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       // handle is late-bound by `onStart` (see below) so the resolver can call
       // `controlEngine.addNamespace` and route create/update writes through
       // autoCRUD.
+      const namespaceDeps = {
+        controlNamespace: CONTROL_NAMESPACE,
+        registryStore,
+        // Wrapper closes over the late-bound `lookupDataset` so onStart's
+        // swap to `engine.datasetFor` takes effect on every resolver call.
+        datasetFor: (ns: string): Dataset | undefined => lookupDataset(ns),
+        edges: ctx.edges,
+        pubsub: config.pubsub,
+        proposeCapability: capability,
+        indexCapability,
+        ...(dropCapability !== undefined && { dropCapability }),
+        registerProposalMutations
+      };
       ctx.registry.register('propose_namespace', {
         kind: 'mutation',
-        resolver: makeProposeNamespaceResolver({
-          controlNamespace: CONTROL_NAMESPACE,
-          registryStore,
-          // Wrapper closes over the late-bound `lookupDataset` so onStart's
-          // swap to `engine.datasetFor` takes effect on every resolver call.
-          datasetFor: (ns: string): Dataset | undefined => lookupDataset(ns),
-          edges: ctx.edges,
-          pubsub: config.pubsub,
-          proposeCapability: capability,
-          indexCapability,
-          ...(dropCapability !== undefined && { dropCapability }),
-          registerProposalMutations
-        }),
+        resolver: makeProposeNamespaceResolver(namespaceDeps),
+        policy
+      });
+
+      // Deciding a NamespaceProposal. Approve and reject check the approve
+      // capability in the resolver; withdraw is the proposer's, under the
+      // propose capability.
+      const controlDecide = { namespace: namespaceDeps, registryStore, layer: () => actionLayer };
+      ctx.registry.register('approve_proposal', {
+        kind: 'mutation',
+        resolver: makeControlApproveResolver(controlDecide)
+      });
+      ctx.registry.register('reject_proposal', {
+        kind: 'mutation',
+        resolver: makeControlRejectResolver(controlDecide)
+      });
+      ctx.registry.register('withdraw_proposal', {
+        kind: 'mutation',
+        resolver: makeControlWithdrawResolver(controlDecide),
         policy
       });
 
@@ -419,6 +442,7 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       });
 
       await setupClusterNamespaceListener({
+        controlNamespace: CONTROL_NAMESPACE,
         pubsub: config.pubsub,
         registryStore,
         engine: ctx.engine,

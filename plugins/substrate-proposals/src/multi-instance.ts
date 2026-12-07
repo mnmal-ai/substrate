@@ -35,7 +35,7 @@ import { isProposableNamespace } from './control-plane.js';
 import { ensureStorageAfterCommit } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import type { FieldSpecJson } from './field-spec-json.js';
-import { LIVE_PROPOSAL, LIVE_STATUS } from './gate.js';
+import { LIVE_NAMESPACE, LIVE_PROPOSAL } from './gate.js';
 import { defineProposalTypes } from './namespace.js';
 import { CLUSTER_CHANNEL } from './propose-namespace-resolver.js';
 import type { RegistryStore } from './registry-store.js';
@@ -381,6 +381,8 @@ export interface InstallHotAddedNamespaceArgs {
   registryStore: RegistryStore;
   engine: EngineHandle;
   edges: EdgesStore;
+  /** True for a namespace approved under `gateNewNamespaces`: its proposals await approval. */
+  gated?: boolean;
   /**
    * Optional callback the plugin uses to register `propose_type` /
    * `propose_field` mutations onto the new ns's registry. Closed over the
@@ -438,6 +440,8 @@ export function installHotAddedNamespace(args: InstallHotAddedNamespaceArgs): vo
     };
     args.registryStore.set(args.ns, binding);
   }
+  // Never cleared here: a binding gated once stays gated.
+  if (args.gated === true) binding.gated = true;
   const registry = skipRegistered(binding.registry);
   defineProposalTypes(
     args.ns,
@@ -480,6 +484,8 @@ function skipRegistered(registry: Registry): Registry {
 }
 
 export interface SetupClusterListenerArgs {
+  /** Where the NamespaceProposal rows a message is checked against live. */
+  controlNamespace: string;
   proposeCapability?: string;
   /** Capability that writes to a proposal row's indexes need; see `proposeToWrite`. */
   indexCapability?: string;
@@ -525,6 +531,13 @@ export interface SetupClusterListenerArgs {
  * `_system_proposals.cluster_skip_no_dataset` via `args.metric`.
  * Throwing in a NOTIFY handler tears down the LISTEN connection, so a metric
  * is the only way to surface this without losing the listener.
+ *
+ * The message is checked against the shared control plane: the ns is
+ * installed gated when its live NamespaceProposal row says so, and not at all
+ * (`_system_proposals.cluster_skip_not_live`) without a live row when this
+ * host gates new namespaces, or when every row for it that is not archived is
+ * awaiting, rejected or withdrawn. Otherwise a control plane holding no row
+ * for it (one this host does not share) installs it ungated, as before.
  */
 export async function setupClusterNamespaceListener(args: SetupClusterListenerArgs): Promise<void> {
   await args.pubsub.listen(CLUSTER_CHANNEL, async (ns) => {
@@ -537,12 +550,35 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
       return;
     }
     try {
+      const control = args.registryStore.getBinding(args.controlNamespace).dataset;
+      const named = { ns: { eq: ns } };
+      const [live] = (
+        await control.read('NamespaceProposal', {
+          where: { AND: [named, LIVE_NAMESPACE] },
+          limit: 1
+        })
+      ).rows;
+      if (live === undefined) {
+        const refused =
+          args.registryStore.gate.gateNewNamespaces ||
+          (
+            await control.read('NamespaceProposal', {
+              where: { AND: [named, { archived: { eq: false } }] },
+              limit: 1
+            })
+          ).rows.length > 0;
+        if (refused) {
+          args.metric?.('_system_proposals.cluster_skip_not_live', { ns });
+          return;
+        }
+      }
       installHotAddedNamespace({
         ns,
         dataset,
         registryStore: args.registryStore,
         engine: args.engine,
         edges: args.edges,
+        gated: live?.gated === true,
         ...(args.proposeCapability !== undefined && { proposeCapability: args.proposeCapability }),
         ...(args.indexCapability !== undefined && { indexCapability: args.indexCapability }),
         ...(args.dropCapability !== undefined && { dropCapability: args.dropCapability }),
@@ -596,7 +632,7 @@ export interface ReconcileClusterArgs {
 export async function reconcileClusterNamespaces(args: ReconcileClusterArgs): Promise<string[]> {
   const controlBinding = args.registryStore.getBinding(args.controlNamespace);
   const rows = await controlBinding.dataset.read('NamespaceProposal', {
-    where: { AND: [{ applied: { eq: true } }, { archived: { eq: false } }, LIVE_STATUS] },
+    where: LIVE_NAMESPACE,
     limit: 10000
   });
   const added: string[] = [];
@@ -622,6 +658,7 @@ export async function reconcileClusterNamespaces(args: ReconcileClusterArgs): Pr
         registryStore: args.registryStore,
         engine: args.engine,
         edges: args.edges,
+        gated: row.gated === true,
         ...(args.proposeCapability !== undefined && { proposeCapability: args.proposeCapability }),
         ...(args.indexCapability !== undefined && { indexCapability: args.indexCapability }),
         ...(args.dropCapability !== undefined && { dropCapability: args.dropCapability }),
@@ -732,9 +769,7 @@ export async function setupClusterDropListener(args: SetupClusterDropListenerArg
     try {
       const control = registryStore.getBinding(args.controlNamespace).dataset;
       const standing = await control.read('NamespaceProposal', {
-        where: {
-          AND: [{ ns: { eq: ns } }, { archived: { eq: false } }, { applied: { eq: true } }]
-        },
+        where: { AND: [{ ns: { eq: ns } }, LIVE_NAMESPACE] },
         limit: 1
       });
       if (standing.rows.length > 0) {

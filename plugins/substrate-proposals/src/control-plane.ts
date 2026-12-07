@@ -31,6 +31,7 @@ import {
 import {
   DEFAULT_DROP_CAPABILITY,
   DEFAULT_PROPOSE_CAPABILITY,
+  gateDirectWrites,
   gateNamespaceProposalLiveness,
   guardDecisionFields,
   makeProposePolicy,
@@ -109,6 +110,16 @@ export function defineControlPlaneTypes(
       gateActionProposalWrites(ctx.registry, dropCapability, actionArchived);
       stampProposedBy(ctx.registry, CONTROL_TYPE_NAMES);
       guardDecisionFields(ctx.registry, ['NamespaceProposal']);
+      // Outermost. The control plane is never gated itself: under
+      // gateNewNamespaces its NamespaceProposal rows are held as a gated
+      // namespace's proposal records are.
+      gateDirectWrites(
+        ctx.registry,
+        CONTROL_NAMESPACE,
+        () => registryStore.gate.gateNewNamespaces,
+        ['NamespaceProposal'],
+        dropCapability
+      );
     }
   };
 }
