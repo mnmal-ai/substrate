@@ -41,7 +41,9 @@ import type { RegistryStore } from './registry-store.js';
 import { isLiveProposal } from './row-lock.js';
 
 /** A TypeProposal row as `applyTypeProposal` takes it; its actions are checked there. */
-function storedType(row: Row): Pick<ApplyTypeProposalArgs, 'typeName' | 'fields' | 'actions'> {
+export function storedType(
+  row: Row
+): Pick<ApplyTypeProposalArgs, 'typeName' | 'fields' | 'actions'> {
   return {
     typeName: row.typeName as string,
     fields: storedSpec(row, 'fieldsJson') as Record<string, FieldSpecJson>,

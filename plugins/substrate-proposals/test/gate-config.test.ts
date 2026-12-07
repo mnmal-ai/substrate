@@ -46,6 +46,25 @@ describe('gate configuration in the plugin', () => {
       })
     ).toThrow(/gatedNamespaces.*proposeCapability/s);
   });
+  it('refuses to construct with the gate on and an empty approve capability', () => {
+    for (const gating of [{ gatedNamespaces: ['app'] }, { gateNewNamespaces: true }]) {
+      expect(() =>
+        createProposalsPlugin({
+          ownedNamespaces: ['app'],
+          pubsub: createNoopPubSub(),
+          approveCapability: '',
+          ...gating
+        })
+      ).toThrow(/gatedNamespaces.*gateNewNamespaces.*approveCapability/s);
+    }
+    expect(() =>
+      createProposalsPlugin({
+        ownedNamespaces: ['app'],
+        pubsub: createNoopPubSub(),
+        approveCapability: ''
+      })
+    ).not.toThrow();
+  });
   it('warns once at start about a gated name that matches no namespace', async () => {
     const lines: string[] = [];
     await bootGated({ gatedNamespaces: ['ap'], log: (l) => lines.push(l) });

@@ -5,7 +5,8 @@
  *   - the reserved control-plane namespace (`_system_proposals`) housing the
  *     NamespaceProposal autoCRUD type + the propose_namespace mutation
  *   - one NamespaceDefinition per user-facing owned namespace (TypeProposal +
- *     FieldProposal autoCRUD + propose_type + propose_field mutations)
+ *     FieldProposal autoCRUD + propose_type + propose_field mutations, and
+ *     approve_proposal / reject_proposal / withdraw_proposal for their rows)
  *   - a shared RegistryStore closed over by all mutation resolvers so
  *     apply-proposal + reconcile + cluster-listener paths can reach the live
  *     registry at runtime
@@ -40,6 +41,11 @@ import {
 } from './capability.js';
 import type { ProposalsPluginConfig } from './config.js';
 import { CONTROL_NAMESPACE, defineControlPlaneTypes } from './control-plane.js';
+import {
+  makeApproveProposalResolver,
+  makeRejectProposalResolver,
+  makeWithdrawProposalResolver
+} from './decide-resolvers.js';
 import { Gate } from './gate.js';
 import {
   namespaceDropParticipant,
@@ -92,9 +98,15 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
   );
   if (capability === '' && registryStore.gate.configured) {
     throw new Error(
-      'gatedNamespaces needs a proposeCapability: an empty proposeCapability leaves proposing open to everyone, so nothing would be held for approval'
+      'gating (gatedNamespaces or gateNewNamespaces) needs a proposeCapability: an empty proposeCapability leaves proposing open to everyone, so nothing would be held for approval'
     );
   }
+  if (registryStore.gate.approveCapability === '' && registryStore.gate.configured) {
+    throw new Error(
+      'gating (gatedNamespaces or gateNewNamespaces) needs an approveCapability: an empty approveCapability lets every caller approve, so approval would check nothing'
+    );
+  }
+  const approvePolicy = makeProposePolicy(registryStore.gate.approveCapability);
   const now = config.now ?? ((): Date => new Date());
   // Built from the ActionProposal records in onStart.
   let actionLayer: ProposalActionLayer | undefined;
@@ -136,6 +148,22 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
     registerArgs.registry.register('propose_field', {
       kind: 'mutation',
       resolver: makeProposeFieldResolver(deps),
+      policy
+    });
+    const decide = { namespace: deps.namespace, registryStore, type: deps, field: deps };
+    registerArgs.registry.register('approve_proposal', {
+      kind: 'mutation',
+      resolver: makeApproveProposalResolver(decide),
+      policy: approvePolicy
+    });
+    registerArgs.registry.register('reject_proposal', {
+      kind: 'mutation',
+      resolver: makeRejectProposalResolver(decide),
+      policy: approvePolicy
+    });
+    registerArgs.registry.register('withdraw_proposal', {
+      kind: 'mutation',
+      resolver: makeWithdrawProposalResolver(decide),
       policy
     });
   };
