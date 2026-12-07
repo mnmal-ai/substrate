@@ -124,7 +124,7 @@ export async function typeHasRowsHeld(dataset: Dataset, typeName: string): Promi
  * replayed type or field as it was. Anything else, a field added later
  * included, is checked.
  */
-const BENIGN_PROPOSAL_FIELDS = new Set([
+export const BENIGN_PROPOSAL_FIELDS: ReadonlySet<string> = new Set([
   'id',
   'proposedReason',
   'proposedAt',

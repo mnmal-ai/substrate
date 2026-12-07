@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { backfillFieldRoute } from '@mnmal-ai/substrate-compose';
+import { backfillFieldRoute, PROPOSAL_NOTE_FIELDS } from '@mnmal-ai/substrate-compose';
 import { Engine, loadPlugins } from '@mnmal-ai/substrate-core';
 import { MemoryDataset, MemoryDatasetRegistry } from '@mnmal-ai/substrate-dataset-memory';
 import { PgDataset, PgEdgesStore } from '@mnmal-ai/substrate-dataset-pg';
@@ -21,6 +21,7 @@ import type {
 } from '@mnmal-ai/substrate-types';
 import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { BENIGN_PROPOSAL_FIELDS } from '../src/capability.js';
 import type { ProposalsPluginConfig, PubSub } from '../src/config.js';
 import { CONTROL_NAMESPACE } from '../src/control-plane.js';
 import { createNoopPubSub, createProposalsPlugin, storageSettled } from '../src/index.js';
@@ -599,18 +600,48 @@ describe('the same writes in an ungated namespace', () => {
   });
 });
 
+/**
+ * The store-admin backfill route as compose mounts it, for a caller holding
+ * admin in every namespace; one request per call, its response.
+ */
+function storeAdminBackfill(engine: Engine, app: MemoryDataset) {
+  const route = backfillFieldRoute({
+    resolveDataset: (ns) => (ns === 'app' ? app : null),
+    schemaFor: (ns) => engine.schemaFor(ns),
+    now: () => T0,
+    trustedProxies: [],
+    storeAdmin: () => true
+  });
+  return (field: string, values: Record<string, unknown>, apply: boolean) =>
+    route({
+      method: 'POST',
+      path: '/substrate/v1/_system/backfill-field',
+      headers: {},
+      query: {},
+      params: {},
+      body: Buffer.from(
+        JSON.stringify({
+          namespace: 'app',
+          type: 'TypeProposal',
+          field,
+          values,
+          overwrite: true,
+          apply
+        })
+      ),
+      identity: { kid: 'root', capabilities: ['admin'], namespaces: ['*'] }
+    } as unknown as SubstrateRequest);
+}
+
 describe('the store-admin backfill route', () => {
+  it('writes only proposal fields the direct-write gate holds benign', () => {
+    expect([...PROPOSAL_NOTE_FIELDS].filter((f) => !BENIGN_PROPOSAL_FIELDS.has(f))).toEqual([]);
+  });
+
   it('cannot make an awaiting proposal live or forge its decision, even for admin everywhere', async () => {
     const { engine, app, reboot } = await boot();
     const row = await proposeType(engine);
-    // As compose mounts it, for a caller holding admin in every namespace.
-    const backfill = backfillFieldRoute({
-      resolveDataset: (ns) => (ns === 'app' ? app : null),
-      schemaFor: (ns) => engine.schemaFor(ns),
-      now: () => T0,
-      trustedProxies: [],
-      storeAdmin: () => true
-    });
+    const backfill = storeAdminBackfill(engine, app);
     const before = await stored(app, 'TypeProposal', row.id);
     for (const [field, value] of [
       ['status', 'applied'],
@@ -618,29 +649,40 @@ describe('the store-admin backfill route', () => {
       ['decidedBy', 'forger']
     ] as const) {
       for (const apply of [false, true]) {
-        const res = await backfill({
-          method: 'POST',
-          path: '/substrate/v1/_system/backfill-field',
-          headers: {},
-          query: {},
-          params: {},
-          body: Buffer.from(
-            JSON.stringify({
-              namespace: 'app',
-              type: 'TypeProposal',
-              field,
-              values: { [String(row.id)]: value },
-              overwrite: true,
-              apply
-            })
-          ),
-          identity: { kid: 'root', capabilities: ['admin'], namespaces: ['*'] }
-        } as unknown as SubstrateRequest);
+        const res = await backfill(field, { [String(row.id)]: value }, apply);
         expect({ field, apply, status: res.status }).toEqual({ field, apply, status: 403 });
       }
     }
     expect(await stored(app, 'TypeProposal', row.id)).toEqual(before);
     expect((await reboot()).schemaFor('app').types.Shipment).toBeUndefined();
+  });
+
+  it('cannot hand a proposal to another proposer, so its own approval stays refused', async () => {
+    const { engine, app } = await boot();
+    const row = await proposeType(engine, 'Shipment', EVERY);
+    const backfill = storeAdminBackfill(engine, app);
+    for (const apply of [false, true]) {
+      const res = await backfill('proposedBy', { [String(row.id)]: 'someone-else' }, apply);
+      expect({ apply, status: res.status }).toEqual({ apply, status: 403 });
+    }
+    expect((await stored(app, 'TypeProposal', row.id))?.proposedBy).toBe('all');
+    const env = await decide(engine, 'approve', EVERY, { id: row.id });
+    expect(env.errors?.[0]?.code).toBe('self_approval');
+    expect(engine.schemaFor('app').types.Shipment).toBeUndefined();
+  });
+
+  it('cannot change the fields of an applied type', async () => {
+    const { engine, app, reboot } = await boot();
+    const backfill = storeAdminBackfill(engine, app);
+    const before = await stored(app, 'TypeProposal', TASK);
+    for (const apply of [false, true]) {
+      const res = await backfill('fieldsJson', { [TASK]: JSON.stringify({ u: STRING }) }, apply);
+      expect({ apply, status: res.status }).toEqual({ apply, status: 403 });
+    }
+    expect(await stored(app, 'TypeProposal', TASK)).toEqual(before);
+    const restarted = await reboot();
+    expect(fieldsOf(restarted, 'Task')?.t).toBeDefined();
+    expect(fieldsOf(restarted, 'Task')?.u).toBeUndefined();
   });
 });
 

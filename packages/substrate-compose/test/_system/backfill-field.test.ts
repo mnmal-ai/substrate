@@ -7,7 +7,7 @@ import type {
   SubstrateResponse
 } from '@mnmal-ai/substrate-types';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { backfillFieldRoute, PROPOSAL_GATE_FIELDS } from '../../src/_system/backfill-field.js';
+import { backfillFieldRoute, PROPOSAL_NOTE_FIELDS } from '../../src/_system/backfill-field.js';
 import { AUDIT_EVENT_TYPE, SYSTEM_NAMESPACE } from '../../src/_system/types.js';
 
 const resolution: FieldDef = {
@@ -20,6 +20,8 @@ const resolution: FieldDef = {
 };
 const bool: FieldDef = { kind: 'scalar', type: 'boolean', indexed: true };
 const text: FieldDef = { kind: 'scalar', type: 'string', indexed: true, nullable: true };
+const str: FieldDef = { kind: 'scalar', type: 'string', indexed: false };
+const date: FieldDef = { kind: 'scalar', type: 'date', indexed: true };
 const schema: Schema = {
   schemaVersion: 'v',
   mutations: {},
@@ -35,7 +37,9 @@ const schema: Schema = {
     TypeProposal: {
       fields: {
         typeName: { kind: 'scalar', type: 'string', indexed: true },
-        proposedReason: { kind: 'scalar', type: 'string', indexed: false },
+        fieldsJson: str,
+        proposedBy: str,
+        proposedReason: str,
         applied: bool,
         archived: bool,
         supersededByCode: bool,
@@ -45,7 +49,12 @@ const schema: Schema = {
         decisionReason: text,
         gated: { ...bool, nullable: true }
       }
-    }
+    },
+    FieldProposal: {
+      fields: { fieldSpecJson: str, valueMapJson: { ...str, nullable: true }, proposedReason: str }
+    },
+    NamespaceProposal: { fields: { ns: str, proposedReason: str } },
+    ActionProposal: { fields: { proposedAt: date } }
   }
 };
 /** A value each liveness or decision field would take to make a proposal look approved. */
@@ -59,6 +68,22 @@ const FORGED: Record<string, unknown> = {
   decisionReason: 'forged',
   gated: true
 };
+/** Every field above, and the fields that say what a proposal is or who proposed it when. */
+const REFUSED: Array<[type: string, field: string, id: string, value: unknown]> = [
+  ...Object.entries(FORGED).map(([f, v]): [string, string, string, unknown] => [
+    'TypeProposal',
+    f,
+    'p',
+    v
+  ]),
+  ['TypeProposal', 'proposedBy', 'p', 'someone-else'],
+  ['TypeProposal', 'typeName', 'p', 'Other'],
+  ['TypeProposal', 'fieldsJson', 'p', '{"u":"STRING"}'],
+  ['FieldProposal', 'fieldSpecJson', 'f', '{"kind":"scalar","type":"number"}'],
+  ['FieldProposal', 'valueMapJson', 'f', '{"a":"b"}'],
+  ['NamespaceProposal', 'ns', 'n', 'other'],
+  ['ActionProposal', 'proposedAt', 'x', '2026-10-03T00:00:00.000Z']
+];
 
 function req(body: unknown): SubstrateRequest {
   return {
@@ -105,6 +130,8 @@ describe('backfillFieldRoute', () => {
         {
           id: 'p',
           typeName: 'Shipment',
+          fieldsJson: '{"t":"STRING"}',
+          proposedBy: 'agent',
           proposedReason: 'r',
           applied: false,
           archived: false,
@@ -114,6 +141,14 @@ describe('backfillFieldRoute', () => {
       ],
       { identity: { kind: 'agent', id: 'seed' }, now: past }
     );
+    const seed = { identity: { kind: 'agent' as const, id: 'seed' }, now: past };
+    await ns.write(
+      'FieldProposal',
+      [{ id: 'f', fieldSpecJson: '{"kind":"scalar"}', valueMapJson: null, proposedReason: 'r' }],
+      seed
+    );
+    await ns.write('NamespaceProposal', [{ id: 'n', ns: 'journal', proposedReason: 'r' }], seed);
+    await ns.write('ActionProposal', [{ id: 'x', proposedAt: '2026-01-01T00:00:00.000Z' }], seed);
     handler = backfillFieldRoute({
       resolveDataset: (n) => (n === 'journal' ? ns : n === SYSTEM_NAMESPACE ? substrate : null),
       schemaFor: (n) => (n === 'journal' ? schema : null),
@@ -130,30 +165,31 @@ describe('backfillFieldRoute', () => {
   });
 
   it('edits proposal records only for a caller with admin everywhere', async () => {
-    const res = await handler(req({ ...base, type: 'TypeProposal', values: { a: 'x' } }));
+    const edit = { ...base, type: 'TypeProposal', field: 'proposedReason', values: { p: 'x' } };
+    const res = await handler(req(edit));
     expect(res.status).toBe(403);
     expect(json(res)).toEqual({ code: 'forbidden', required: '*:admin' });
     storeAdmin = true;
-    const ok = await handler(req({ ...base, type: 'TypeProposal', values: { a: 'x' } }));
+    const ok = await handler(req(edit));
     expect(ok.status).not.toBe(403);
   });
 
-  it('names exactly the liveness and decision fields of a proposal record', () => {
-    expect([...PROPOSAL_GATE_FIELDS].sort()).toEqual(Object.keys(FORGED).sort());
+  it('writes only the reason of a proposal record', () => {
+    expect([...PROPOSAL_NOTE_FIELDS]).toEqual(['proposedReason']);
   });
 
-  it.each(Object.entries(FORGED))(
-    'refuses %s on a proposal record even to a caller with admin everywhere, dry run or not',
-    async (field, value) => {
+  it.each(REFUSED)(
+    'refuses %s.%s even to a caller with admin everywhere, dry run or not',
+    async (type, field, id, value) => {
       storeAdmin = true;
-      const before = { ...(await ns.read('TypeProposal', { id: 'p' })).rows[0] };
+      const before = { ...(await ns.read(type, { id })).rows[0] };
       for (const apply of [false, true]) {
         const res = await handler(
           req({
             namespace: 'journal',
-            type: 'TypeProposal',
+            type,
             field,
-            values: { p: value },
+            values: { [id]: value },
             overwrite: true,
             apply
           })
@@ -161,7 +197,7 @@ describe('backfillFieldRoute', () => {
         expect(res.status).toBe(403);
         expect(json(res)).toMatchObject({ code: 'forbidden_field' });
       }
-      expect({ ...(await ns.read('TypeProposal', { id: 'p' })).rows[0] }).toEqual(before);
+      expect({ ...(await ns.read(type, { id })).rows[0] }).toEqual(before);
       expect(await substrate.read(AUDIT_EVENT_TYPE, {})).toMatchObject({ rows: [] });
     }
   );

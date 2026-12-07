@@ -53,31 +53,23 @@ export const PROPOSAL_RECORD_TYPES: ReadonlySet<string> = new Set([
   'ActionProposal'
 ]);
 /**
- * The fields of a proposal record that decide whether boot replays it and who
- * approved it. The proposals plugin owns their meaning and is their only
- * writer, so no store-admin route writes them, whoever calls.
+ * The free-text fields of a proposal record that the store-admin routes may
+ * write. The proposals plugin owns these records and everything else on them
+ * (what is proposed, by whom and when, whether boot replays it, who decided
+ * it), so the routes refuse every other field, including any added later.
  */
-export const PROPOSAL_GATE_FIELDS: ReadonlySet<string> = new Set([
-  'applied',
-  'archived',
-  'supersededByCode',
-  'status',
-  'decidedBy',
-  'decidedAt',
-  'decisionReason',
-  'gated'
-]);
+export const PROPOSAL_NOTE_FIELDS: ReadonlySet<string> = new Set(['proposedReason']);
 
-/** The refusal for a route asked to write a proposal record's gate field, or undefined. */
+/** The refusal for a route asked to write a proposal record field it may not, or undefined. */
 export function gateFieldRefusal(
   type: string,
   field: string,
   route: string
 ): SubstrateResponse | undefined {
-  if (!PROPOSAL_RECORD_TYPES.has(type) || !PROPOSAL_GATE_FIELDS.has(field)) return undefined;
+  if (!PROPOSAL_RECORD_TYPES.has(type) || PROPOSAL_NOTE_FIELDS.has(field)) return undefined;
   return jsonResponse(403, {
     code: 'forbidden_field',
-    message: `${type}.${field} cannot be ${route}: it decides whether a proposal is live or who decided it, and only the proposals plugin writes it`
+    message: `${type}.${field} cannot be ${route}: only the proposals plugin writes a proposal record's fields, and these routes write only ${[...PROPOSAL_NOTE_FIELDS].join(', ')}`
   });
 }
 
