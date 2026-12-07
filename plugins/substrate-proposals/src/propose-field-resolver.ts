@@ -336,7 +336,7 @@ async function proposeFieldLocked(
   // In a gated namespace the rewrite waits for approval, so only what needs
   // no stored rows is checked now.
   if (narrowing !== null && gated) {
-    assertValueMapShape(narrowing.oldEnum, narrowing.newEnum, narrowing.map);
+    assertValueMapShape(narrowing.newEnum, narrowing.map);
   }
   // Migrate BEFORE the proposal row or the narrowing below exists: a map
   // that refuses (unmapped values, illegal targets) is an authoring error
@@ -434,17 +434,17 @@ export function assertFieldStillApplies(deps: ProposeFieldResolverDeps, row: Row
 
 /**
  * Applies the stored FieldProposal `row`: when the row has a value map and
- * the field it narrows exists, checks the map's shape against that field and
- * runs the rewrite; then steps 5 to 8. Returns the
- * row, with `migration` when a rewrite ran. The caller holds the field's
- * proposal lock and has run {@link assertFieldStillApplies}. A rewrite that
- * refuses is refused with the migration's own code; its message and details
- * quote stored values, so a caller that cannot read the namespace gets the
- * code alone.
+ * the field it narrows exists, checks the map's shape and runs the rewrite;
+ * then steps 5 to 8. Returns the row, with `migration` when a rewrite ran.
+ * The caller holds the field's proposal lock and has run
+ * {@link assertFieldStillApplies}. The migration's counts, and the message and
+ * details of a rewrite that refuses, quote stored values, so a caller that
+ * cannot read the namespace gets the applied row without `migration`, and a
+ * refusal's code alone.
  *
  * @throws ProposalError `destructive_change_required` when the field now
  *   exists with another spec and the row has no map that narrows it, or
- *   `invalid_params` when the map no longer fits the field's vocabularies
+ *   `invalid_params` when the map's shape is wrong
  * @throws ResolverFrameError `unmapped_source_values`,
  *   `target_outside_new_vocabulary`, `target_violates_current_gate` or
  *   `verification_failed` when the rewrite refuses
@@ -459,15 +459,15 @@ export async function applyFieldRow(
   const { targetType, fieldName, fieldSpec, valueMap } = storedField(row);
   const existing = targetEntry(deps, targetType).fields[fieldName];
   const narrowing = narrowingOf(targetType, fieldName, existing, fieldSpec, valueMap);
+  const readable = canReadNamespace(ctx.identity, deps.namespace);
   let migration: MigrationResult | null = null;
   if (narrowing !== null) {
-    // Against the field as it is now, which may have moved since the proposal.
-    assertValueMapShape(narrowing.oldEnum, narrowing.newEnum, narrowing.map);
+    // A new field's map was not checked at propose; this field may exist now.
+    assertValueMapShape(narrowing.newEnum, narrowing.map);
     try {
       migration = await rewrite(deps, args.dataset, targetType, fieldName, narrowing);
     } catch (err) {
       if (!(err instanceof MigrationError)) throw err;
-      const readable = canReadNamespace(ctx.identity, deps.namespace);
       throw new ResolverFrameError(
         err.code,
         readable ? err.message : `the value map cannot rewrite the stored values (${err.code})`,
@@ -475,7 +475,10 @@ export async function applyFieldRow(
       );
     }
   }
-  return withMigration(await installField(deps, ctx, args, row, decision), migration);
+  return withMigration(
+    await installField(deps, ctx, args, row, decision),
+    readable ? migration : null
+  );
 }
 
 /**

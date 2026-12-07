@@ -303,6 +303,56 @@ describe('a field proposal in a gated namespace', () => {
     expect((await read(app, row.id)).status).toBe('awaiting');
   });
 
+  it('a stranded value can be mapped by a later narrowing', async () => {
+    const { engine, app } = await boot(GATED);
+    const strand = await proposeField(engine, {
+      fieldName: 'status',
+      fieldSpec: NARROW,
+      valueMap: { doing: null }
+    });
+    expect((await decide(engine, 'approve', APPROVER, { id: strand.id })).errors).toBeUndefined();
+    expect(await statuses(app)).toEqual(['doing', 'done', 'open']);
+
+    // 'doing' is no longer in the vocabulary but is still stored, so the map must name it.
+    const row = await proposeField(engine, {
+      fieldName: 'status',
+      fieldSpec: { ...STATUS, enum: ['open'] },
+      valueMap: { done: 'open', doing: 'open' }
+    });
+    expect(row.status).toBe('awaiting');
+    const env = await decide(engine, 'approve', APPROVER, { id: row.id });
+    expect(env.errors).toBeUndefined();
+    expect(await statuses(app)).toEqual(['open', 'open', 'open']);
+    expect(vocabulary(engine)).toEqual(['open']);
+  });
+
+  it('an approver that cannot read the namespace gets the applied row without the migration', async () => {
+    const { engine, app } = await boot(GATED);
+    const row = await proposeField(engine, {
+      fieldName: 'status',
+      fieldSpec: NARROW,
+      valueMap: { doing: 'open' }
+    });
+    const blind = {
+      ...APPROVER,
+      identity: { id: 'blind', tokenId: 'blind', grants: { '*': ['mutate', 'substrate.approve'] } }
+    };
+    const env = await decide(engine, 'approve', blind, { id: row.id });
+    expect(env.errors).toBeUndefined();
+    const approved = env.data?.['app/approve_proposal'] as Row;
+    expect(approved).toMatchObject({ status: 'applied', decidedBy: 'blind' });
+    expect(approved.migration ?? null).toBeNull();
+    expect(await statuses(app)).toEqual(['done', 'open', 'open']);
+  });
+
+  it('a gated narrowing without a value map is refused and records nothing', async () => {
+    const { engine, app } = await boot(GATED);
+    const env = await sendField(engine, { fieldName: 'status', fieldSpec: NARROW });
+    expect(env.errors?.[0]?.code).toBe('destructive_change_required');
+    expect((await app.read('FieldProposal', {})).rows).toEqual([]);
+    expect(vocabulary(engine)).toEqual(VOCAB);
+  });
+
   it("a rewrite is undone with the approver's transaction", async () => {
     const { engine, app } = await boot(GATED);
     const row = await proposeField(engine, {
@@ -376,25 +426,25 @@ describe('a field proposal in a gated namespace', () => {
     expect(again.status).toBe('awaiting');
   });
 
-  it('approval re-checks the map against the vocabulary as it is then', async () => {
+  it('approval checks the shape of a map that became a narrowing after it was proposed', async () => {
     const { engine, app, reboot } = await boot(GATED);
+    // A new field's map is not checked at propose, as no field exists to narrow.
     const row = await proposeField(engine, {
-      fieldName: 'status',
-      fieldSpec: NARROW,
-      valueMap: { doing: 'open' }
+      fieldName: 'level',
+      fieldSpec: { kind: 'scalar', type: 'string', enum: ['a'] },
+      valueMap: { b: 'zz' }
     });
-    // Task redefined without 'doing', past the engine; the stored 'doing' row stays.
-    const moved = { ...STATUS, enum: ['open', 'done', 'blocked'] };
-    await app.write('TypeProposal', [
-      { id: 'task', fieldsJson: JSON.stringify({ status: moved }) }
+    expect(row.status).toBe('awaiting');
+    // The field appears with a wider vocabulary, past the engine, live after a restart.
+    const wide = { kind: 'scalar', type: 'string', enum: ['a', 'b'] };
+    await app.write('FieldProposal', [
+      applied({ targetType: 'Task', fieldName: 'level', fieldSpecJson: JSON.stringify(wide) })
     ]);
     const restarted = await reboot();
-    expect(vocabulary(restarted)).toEqual(moved.enum);
     const env = await decide(restarted, 'approve', APPROVER, { id: row.id });
     expect(env.errors?.[0]?.code).toBe('invalid_params');
-    expect(env.errors?.[0]?.message).toContain("valueMap key 'doing'");
+    expect(env.errors?.[0]?.message).toContain("valueMap key 'b'");
     expect((await read(app, row.id)).status).toBe('awaiting');
-    expect(await statuses(app)).toEqual(['doing', 'done', 'open']);
   });
 
   it('approval is refused when the target type is gone', async () => {
@@ -458,6 +508,7 @@ describe('a field proposal in a gated namespace', () => {
 
     const blind = grantedIn('blind', ['read', 'mutate', 'substrate.propose']);
     const refused = await sendField(engine, ref, blind);
+    expect(refused.errors?.[0]?.code).toBe('invalid_field_spec');
     expect(refused.errors?.[0]?.message).toContain("you cannot read namespace 'other'");
 
     const row = await proposeField(engine, ref);
@@ -496,12 +547,11 @@ describe('a field proposal in a gated namespace', () => {
 });
 
 describe('assertValueMapShape', () => {
-  const OLD = ['open', 'doing', 'done'];
   const NEW = ['open', 'done'];
 
-  function refusal(map: unknown, oldEnum: string[] | null = OLD): ProposalError | undefined {
+  function refusal(map: unknown): ProposalError | undefined {
     try {
-      assertValueMapShape(oldEnum, NEW, map as Record<string, string | null>);
+      assertValueMapShape(NEW, map as Record<string, string | null>);
     } catch (err) {
       expect(err).toBeInstanceOf(ProposalError);
       return err as ProposalError;
@@ -509,16 +559,12 @@ describe('assertValueMapShape', () => {
     return undefined;
   }
 
-  it('refuses a key the old vocabulary does not hold, naming it', () => {
-    const err = refusal({ stuck: 'open' });
-    expect(err?.code).toBe('invalid_params');
-    expect(err?.message).toContain("'stuck'");
+  it('accepts a key the old vocabulary does not hold: whether it is stored is for the rewrite', () => {
+    expect(refusal({ stuck: 'open' })).toBeUndefined();
   });
 
-  it('refuses a key the new vocabulary keeps', () => {
-    const err = refusal({ doing: 'open', open: 'done' });
-    expect(err?.code).toBe('invalid_params');
-    expect(err?.message).toContain("'open'");
+  it('accepts a key the new vocabulary keeps, which the rewrite never consults', () => {
+    expect(refusal({ doing: 'open', open: 'done' })).toBeUndefined();
   });
 
   it('refuses a target outside the new vocabulary', () => {
@@ -529,11 +575,6 @@ describe('assertValueMapShape', () => {
 
   it('allows a null target, which strands the value knowingly', () => {
     expect(refusal({ doing: null })).toBeUndefined();
-  });
-
-  it('leaves the keys unchecked when the old field declares no vocabulary', () => {
-    expect(refusal({ stuck: 'open' }, null)).toBeUndefined();
-    expect(refusal({ stuck: 'archived' }, null)?.code).toBe('invalid_params');
   });
 
   it('refuses a map that is not an object of strings and nulls', () => {

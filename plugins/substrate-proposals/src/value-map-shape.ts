@@ -1,40 +1,21 @@
 /**
- * The check a value map gets when its rewrite waits for approval: everything
- * that can be known of it without reading stored rows.
+ * The check a value map gets when its rewrite waits for approval: what the
+ * rewrite would refuse from the map and the new vocabulary alone, without
+ * reading stored rows.
  */
 
 import type { ValueMap } from '@mnmal-ai/substrate-compose';
 import { ProposalError } from './errors.js';
 
-/** Why the entry `key → target` of a value map cannot apply, or undefined when it can. */
-function problemWith(
-  key: string,
-  target: unknown,
-  oldEnum: readonly string[] | null,
-  newEnum: readonly string[]
-): string | undefined {
-  if (target !== null && typeof target !== 'string') return 'its target must be a string or null';
-  if (oldEnum !== null && !oldEnum.includes(key)) {
-    return 'it is not a value of the current vocabulary';
-  }
-  if (oldEnum !== null && newEnum.includes(key)) return 'the new vocabulary keeps it';
-  if (typeof target === 'string' && !newEnum.includes(target)) {
-    return `its target '${target}' is not in the new vocabulary`;
-  }
-  return undefined;
-}
-
 /**
- * What a value map can be checked for without reading stored rows: every key is a value of the
- * old vocabulary that the new one drops, and every non-null target is in the new vocabulary.
- * The keys go unchecked when the old field declares no vocabulary (`oldEnum` null).
+ * What a value map can be checked for without reading stored rows: it maps
+ * each key to a string or null, and every non-null target is in the new
+ * vocabulary. Keys are not checked: which stored values need a key, a value
+ * the old vocabulary no longer holds included, is known only by reading the
+ * rows, and the rewrite never consults a key that no stored row carries.
  * @throws ProposalError 'invalid_params' naming the first offending key
  */
-export function assertValueMapShape(
-  oldEnum: readonly string[] | null,
-  newEnum: readonly string[],
-  map: ValueMap
-): void {
+export function assertValueMapShape(newEnum: readonly string[], map: ValueMap): void {
   if (typeof map !== 'object' || map === null || Array.isArray(map)) {
     throw new ProposalError(
       'invalid_params',
@@ -43,7 +24,12 @@ export function assertValueMapShape(
     );
   }
   for (const [key, target] of Object.entries(map)) {
-    const problem = problemWith(key, target, oldEnum, newEnum);
+    const problem =
+      target !== null && typeof target !== 'string'
+        ? 'its target must be a string or null'
+        : typeof target === 'string' && !newEnum.includes(target)
+          ? `its target '${target}' is not in the new vocabulary`
+          : undefined;
     if (problem !== undefined) {
       throw new ProposalError('invalid_params', `valueMap key '${key}': ${problem}`, {
         param: 'valueMap',
