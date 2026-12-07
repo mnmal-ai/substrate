@@ -225,15 +225,12 @@ export function guardDecisionFields(registry: Registry, types: readonly string[]
   });
 }
 
-/** Statuses of a proposal row that is not live and was not applied by a decision. */
-const UNAPPLIED_STATUSES: ReadonlySet<unknown> = new Set(['awaiting', 'rejected', 'withdrawn']);
-
 /**
  * In a gated namespace (`isGated(namespace)`, asked on each call), for every
  * caller: a direct create of each of `types` is refused, and an update is
  * allowed only when it archives the row and nothing else, or touches only
  * benign fields of a row whose status is 'applied' or null. Archiving or
- * deleting a row whose status is awaiting, rejected or withdrawn needs
+ * deleting a row with any other status (awaiting, rejected, withdrawn) needs
  * `dropCapability` in the namespace. Everything else is refused
  * 'gated_direct_write'. A write let through goes on to the gates this one
  * wraps, so archiving or deleting an applied row stays theirs. The decision
@@ -277,7 +274,7 @@ export function gateDirectWrites(
         const changes = Object.keys(params).filter((k) => k !== 'id');
         const removes = op === 'delete' || (changes.length === 1 && params.archived === true);
         if (removes) {
-          if (UNAPPLIED_STATUSES.has(row.status) && !drop(ctx, args).allow) {
+          if (!liveStatus(row) && !drop(ctx, args).allow) {
             throw refuse(
               `removing a proposal whose status is '${String(row.status)}' needs '${dropCapability}'; its proposer withdraws an awaiting one with withdraw_proposal`
             );

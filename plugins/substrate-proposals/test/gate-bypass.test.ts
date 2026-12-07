@@ -390,29 +390,45 @@ describe('updating a proposal record directly in a gated namespace', () => {
   });
 
   it.each(KEYS)('%s cannot do any of it through a mutate array', async (_n, who) => {
-    const { engine, app, reboot } = await boot();
+    const live = randomUUID();
+    const { engine, app, reboot } = await boot(GATED, async (ds) => {
+      await ds.write('FieldProposal', [fieldRow({ id: live, fieldName: 'seeded' })]);
+    });
     const type = await proposeType(engine);
     const field = await proposeField(engine);
-    const before = {
+    const snapshot = async () => ({
       task: await stored(app, 'TypeProposal', TASK),
       type: await stored(app, 'TypeProposal', type.id),
+      live: await stored(app, 'FieldProposal', live),
       field: await stored(app, 'FieldProposal', field.id)
-    };
+    });
+    const before = await snapshot();
     // One element the gate allows (a benign update of a live row) beside one it refuses, both orders.
-    const allowed = { id: TASK, proposedReason: 'benign' };
-    const refused = { id: type.id, applied: true };
-    for (const list of [
-      [allowed, refused],
-      [refused, allowed]
-    ]) {
-      const env = await write(engine, who, 'updateTypeProposal', list);
-      expect(env.errors?.[0]?.code).toBe('gated_direct_write');
+    const pairs = [
+      [
+        'updateTypeProposal',
+        { id: TASK, proposedReason: 'benign' },
+        { id: type.id, applied: true }
+      ],
+      [
+        'updateFieldProposal',
+        { id: live, proposedReason: 'benign' },
+        { id: field.id, applied: true }
+      ]
+    ] as const;
+    for (const [key, allowed, refused] of pairs) {
+      for (const list of [
+        [allowed, refused],
+        [refused, allowed]
+      ]) {
+        const env = await write(engine, who, key, list);
+        expect({ key, list, code: env.errors?.[0]?.code }).toEqual({
+          key,
+          list,
+          code: 'gated_direct_write'
+        });
+      }
     }
-    const fieldEnv = await write(engine, who, 'updateFieldProposal', [
-      { id: field.id, proposedReason: 'x' },
-      { id: field.id, applied: true }
-    ]);
-    expect(fieldEnv.errors?.[0]?.code).toBe('gated_direct_write');
     const creates = await write(engine, who, 'createTypeProposal', [
       {
         typeName: 'Smuggled',
@@ -425,14 +441,16 @@ describe('updating a proposal record directly in a gated namespace', () => {
       }
     ]);
     expect(creates.errors?.[0]?.code).toBe('gated_direct_write');
-    expect({
-      task: await stored(app, 'TypeProposal', TASK),
-      type: await stored(app, 'TypeProposal', type.id),
-      field: await stored(app, 'FieldProposal', field.id)
-    }).toEqual(before);
+    expect(await snapshot()).toEqual(before);
     const restarted = await reboot();
     expect(restarted.schemaFor('app').types.Shipment).toBeUndefined();
     expect(restarted.schemaFor('app').types.Smuggled).toBeUndefined();
+    // Alone, each allowed element lands: the arrays above were refused for their other element.
+    for (const [key, allowed] of pairs) {
+      expect((await write(engine, who, key, allowed)).errors).toBeUndefined();
+    }
+    expect((await stored(app, 'TypeProposal', TASK))?.proposedReason).toBe('benign');
+    expect((await stored(app, 'FieldProposal', live))?.proposedReason).toBe('benign');
   });
 
   it.each(KEYS)('%s cannot write proposal records by filter', async (_n, who) => {
@@ -571,6 +589,170 @@ describe('the same writes in an ungated namespace', () => {
     expect(array.errors).toBeUndefined();
     expect((await stored(app, 'TypeProposal', TASK))?.proposedReason).toBe('b');
     expect(fieldsOf(await reboot(), 'Smuggled')?.u).toBeDefined();
+  });
+});
+
+describe('a gated namespace added at runtime', () => {
+  it.each(KEYS)('%s cannot write its proposal records directly either', async (_n, who) => {
+    const lab = new MemoryDataset({ namespace: 'lab' });
+    const { engine } = await boot({ gatedNamespaces: ['*'] }, undefined, [lab]);
+    // New namespaces are not themselves held for approval here, so this applies at once.
+    const added = await engine.mutate({
+      ctx: PROPOSER,
+      frame: {
+        '_system_proposals/propose_namespace': {
+          params: { ns: 'lab', proposedReason: 'r' },
+          fields: { id: true, applied: true }
+        }
+      }
+    });
+    expect(added.errors).toBeUndefined();
+    expect(engine.namespaceState('lab')).toBe('live');
+    const proposed = await engine.mutate({
+      ctx: PROPOSER,
+      frame: {
+        'lab/propose_type': {
+          params: { typeName: 'Sample', fields: { t: STRING } },
+          fields: { id: true, status: true }
+        }
+      }
+    });
+    expect(proposed.errors).toBeUndefined();
+    const row = proposed.data?.['lab/propose_type'] as Row;
+    expect(row.status).toBe('awaiting');
+    const before = (await lab.read('TypeProposal', { limit: 100 })).rows.map((r) => ({ ...r }));
+
+    const create = await engine.mutate({
+      ctx: who,
+      frame: {
+        'lab/createTypeProposal': {
+          params: {
+            typeName: 'Smuggled',
+            fieldsJson: JSON.stringify({ t: STRING }),
+            proposedAt: T0,
+            proposedReason: 'r',
+            applied: true,
+            supersededByCode: false,
+            archived: false
+          },
+          fields: { id: true }
+        }
+      }
+    });
+    expect(create.errors?.[0]?.code).toBe('gated_direct_write');
+    const update = await engine.mutate({
+      ctx: who,
+      frame: {
+        'lab/updateTypeProposal': { params: { id: row.id, applied: true }, fields: { id: true } }
+      }
+    });
+    expect(update.errors?.[0]?.code).toBe('gated_direct_write');
+    expect((await lab.read('TypeProposal', { limit: 100 })).rows.map((r) => ({ ...r }))).toEqual(
+      before
+    );
+    expect(engine.schemaFor('lab').types.Sample).toBeUndefined();
+  });
+});
+
+/** Live rows naming the proposal record types themselves, with index options a replay would install. */
+const RECORD_ROWS = [
+  typeRow({ typeName: 'TypeProposal', indexesJson: JSON.stringify([{ fields: ['typeName'] }]) }),
+  typeRow({
+    typeName: 'FieldProposal',
+    indexesJson: JSON.stringify([{ fields: ['fieldName'] }]),
+    expectedSize: 'large'
+  })
+];
+
+/**
+ * Expects a direct create of each proposal record type refused by the gate. Each
+ * carries `proposedBy`, so a create with the gates stripped would land.
+ */
+async function gatesStand(engine: Engine): Promise<void> {
+  const create = await write(engine, ADMIN, 'createTypeProposal', {
+    typeName: 'Smuggled',
+    proposedBy: 'root',
+    fieldsJson: JSON.stringify({ t: STRING }),
+    proposedAt: T0,
+    proposedReason: 'r',
+    applied: true,
+    supersededByCode: false,
+    archived: false
+  });
+  expect(create.errors?.[0]?.code).toBe('gated_direct_write');
+  const field = await write(engine, ADMIN, 'createFieldProposal', {
+    targetType: 'Task',
+    fieldName: 'smuggled',
+    proposedBy: 'root',
+    fieldSpecJson: JSON.stringify(STRING),
+    proposedAt: T0,
+    proposedReason: 'r',
+    applied: true,
+    supersededByCode: false,
+    archived: false
+  });
+  expect(field.errors?.[0]?.code).toBe('gated_direct_write');
+}
+
+describe('a live row naming a proposal record type', () => {
+  it('does not reinstall the record types at boot, so their gates stand', async () => {
+    const lines: string[] = [];
+    const { engine } = await boot({ ...GATED, log: (line) => lines.push(line) }, async (ds) => {
+      await ds.write('TypeProposal', RECORD_ROWS);
+    });
+    await gatesStand(engine);
+    expect(
+      lines.filter((l) => l.includes('TypeProposal') || l.includes('FieldProposal'))
+    ).toHaveLength(2);
+  });
+
+  it('does not reinstall them from a peer notification', async () => {
+    const handlers = new Map<string, (payload: string) => void | Promise<void>>();
+    const pubsub: PubSub = {
+      listen: async (channel, handler) => {
+        handlers.set(channel, handler);
+      },
+      notify: async () => {}
+    };
+    const { engine, app } = await boot({ ...GATED, pubsub });
+    await app.write('TypeProposal', RECORD_ROWS);
+    const deliver = handlers.get('_substrate_proposals_app');
+    expect(deliver).toBeDefined();
+    for (const row of RECORD_ROWS) await deliver?.(String(row.id));
+    await gatesStand(engine);
+  });
+
+  it('cannot be given indexes by propose_index', async () => {
+    const { engine, app } = await boot(GATED, async (ds) => {
+      await ds.write('TypeProposal', [
+        typeRow({ typeName: 'TypeProposal' }),
+        typeRow({ typeName: 'FieldProposal' })
+      ]);
+    });
+    const before = await ids(app, 'TypeProposal');
+    const rows = await Promise.all(before.map(async (id) => stored(app, 'TypeProposal', id)));
+    for (const type of ['TypeProposal', 'FieldProposal']) {
+      const env = await engine.mutate({
+        ctx: EVERY,
+        frame: {
+          '_system_proposals/propose_index': {
+            params: {
+              namespace: 'app',
+              type,
+              action: 'add',
+              declaration: { fields: ['proposedBy'] },
+              reason: 'test'
+            },
+            fields: { id: true }
+          }
+        }
+      });
+      expect(env.errors?.[0]?.code).toBe('index_on_code_defined_type');
+    }
+    expect(await Promise.all(before.map(async (id) => stored(app, 'TypeProposal', id)))).toEqual(
+      rows
+    );
+    await gatesStand(engine);
   });
 });
 
