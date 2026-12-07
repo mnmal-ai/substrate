@@ -1,5 +1,6 @@
+import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
 import { describe, expect, it } from 'vitest';
-import { blocksName, Gate } from '../src/gate.js';
+import { BLOCKS_NAME, blocksName, Gate } from '../src/gate.js';
 import { createNoopPubSub, createProposalsPlugin } from '../src/index.js';
 import { bootGated } from './_gate.js';
 
@@ -33,6 +34,22 @@ describe('Gate', () => {
     expect(blocksName({ archived: false, status: 'rejected' })).toBe(false);
     expect(blocksName({ archived: false, status: 'withdrawn' })).toBe(false);
   });
+  it('BLOCKS_NAME selects exactly the rows blocksName holds a name for', async () => {
+    const ds = new MemoryDataset({ namespace: 'app' });
+    const statuses = [undefined, null, 'awaiting', 'applied', 'rejected', 'withdrawn'];
+    const rows = [false, true].flatMap((archived) =>
+      statuses.map((status) => ({
+        typeName: 'X',
+        archived,
+        ...(status === undefined ? {} : { status })
+      }))
+    );
+    const { ids } = await ds.write('TypeProposal', rows);
+    const read = await ds.read('TypeProposal', { where: BLOCKS_NAME, limit: 100 });
+    const want = ids.filter((_, i) => blocksName(rows[i] as Record<string, unknown>));
+    expect(read.rows.map((r) => r.id).sort()).toEqual([...want].sort());
+    expect(want).toHaveLength(4);
+  });
 });
 
 describe('gate configuration in the plugin', () => {
@@ -46,8 +63,8 @@ describe('gate configuration in the plugin', () => {
       })
     ).toThrow(/gatedNamespaces.*proposeCapability/s);
   });
-  it('refuses to construct with the gate on and an empty approve capability', () => {
-    for (const gating of [{ gatedNamespaces: ['app'] }, { gateNewNamespaces: true }]) {
+  it('refuses to construct with an empty approve capability, gated or not', () => {
+    for (const gating of [{ gatedNamespaces: ['app'] }, { gateNewNamespaces: true }, {}]) {
       expect(() =>
         createProposalsPlugin({
           ownedNamespaces: ['app'],
@@ -55,15 +72,8 @@ describe('gate configuration in the plugin', () => {
           approveCapability: '',
           ...gating
         })
-      ).toThrow(/gatedNamespaces.*gateNewNamespaces.*approveCapability/s);
+      ).toThrow(/approveCapability/);
     }
-    expect(() =>
-      createProposalsPlugin({
-        ownedNamespaces: ['app'],
-        pubsub: createNoopPubSub(),
-        approveCapability: ''
-      })
-    ).not.toThrow();
   });
   it('warns once at start about a gated name that matches no namespace', async () => {
     const lines: string[] = [];

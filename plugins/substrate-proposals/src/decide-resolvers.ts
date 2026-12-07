@@ -30,7 +30,7 @@ import {
   type ProposeTypeResolverDeps
 } from './propose-type-resolver.js';
 import type { RegistryStore } from './registry-store.js';
-import { lockedRow } from './row-lock.js';
+import { isLiveProposal, lockedRow } from './row-lock.js';
 
 export interface DecideDeps {
   namespace: string;
@@ -88,18 +88,23 @@ async function withProposal(
   throw notFound(id);
 }
 
-/** @throws ProposalError `not_awaiting` unless `row` awaits a decision */
+/**
+ * @throws ProposalError `not_awaiting` unless `row` is awaiting and would be
+ *   live once applied: an archived or code-superseded row is closed, as boot
+ *   replay and peers never apply it
+ */
 function assertAwaiting(kind: Kind, row: Row): void {
-  if (row.status === 'awaiting') return;
-  const now =
-    typeof row.status === 'string' ? row.status : row.applied === true ? 'applied' : 'not awaiting';
+  if (row.status === 'awaiting' && isLiveProposal({ ...row, applied: true })) return;
+  const state =
+    row.archived === true
+      ? 'archived'
+      : row.supersededByCode === true
+        ? 'superseded by code'
+        : `status ${typeof row.status === 'string' ? row.status : 'none'}`;
   throw new ProposalError(
     'not_awaiting',
-    `${kind} ${String(row.id)} is ${now}, not awaiting a decision`,
-    {
-      id: row.id,
-      status: row.status ?? null
-    }
+    `${kind} ${String(row.id)} is not awaiting a decision (${state})`,
+    { id: row.id, status: row.status ?? null }
   );
 }
 

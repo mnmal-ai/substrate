@@ -101,9 +101,10 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       'gating (gatedNamespaces or gateNewNamespaces) needs a proposeCapability: an empty proposeCapability leaves proposing open to everyone, so nothing would be held for approval'
     );
   }
-  if (registryStore.gate.approveCapability === '' && registryStore.gate.configured) {
+  // Refused gated or not: awaiting rows a gated run left behind stay approvable.
+  if (registryStore.gate.approveCapability === '') {
     throw new Error(
-      'gating (gatedNamespaces or gateNewNamespaces) needs an approveCapability: an empty approveCapability lets every caller approve, so approval would check nothing'
+      'approveCapability cannot be empty: an empty approveCapability lets every caller approve, so approval would check nothing, including for proposals left awaiting by an earlier gated run'
     );
   }
   const approvePolicy = makeProposePolicy(registryStore.gate.approveCapability);

@@ -380,7 +380,7 @@ describe('a type proposal in a gated namespace', () => {
     const restarted = await reboot();
     expect(restarted.schemaFor('app').types.Carrier).toBeUndefined();
     const env = await decide(restarted, 'approve', APPROVER, { id: row.id });
-    expect(env.errors?.[0]?.code).toBeDefined();
+    expect(env.errors?.[0]?.code).toBe('invalid_field_spec');
     expect(restarted.schemaFor('app').types.Shipment).toBeUndefined();
     expect((await read(app, row.id)).status).toBe('awaiting');
   });
@@ -415,7 +415,7 @@ describe('a type proposal in a gated namespace', () => {
         }
       }
     });
-    expect(env.errors?.[0]?.code).toBeDefined();
+    expect(env.errors?.[0]?.code).toBe('unknown_type');
     const stored = await read(app, row.id);
     expect(stored.status).toBe('awaiting');
     expect(stored.indexesJson ?? null).toBeNull();
@@ -485,6 +485,50 @@ describe('a type proposal in a gated namespace', () => {
       proposedBy: 'agent',
       decidedBy: 'owner'
     });
+  });
+
+  it('an archived awaiting row is closed: it cannot be approved, rejected or withdrawn', async () => {
+    const { engine, app } = await bootGated(GATED);
+    const first = await propose(engine, 'Shipment');
+    const archived = await engine.mutate({
+      ctx: PROPOSER,
+      frame: {
+        'app/updateTypeProposal': { params: { id: first.id, archived: true }, fields: { id: true } }
+      }
+    });
+    expect(archived.errors).toBeUndefined();
+    // The archived row holds no name, so a second definition may wait beside it.
+    const second = await propose(engine, 'Shipment', PROPOSER, {
+      fields: { u: STRING }
+    });
+    expect(second.status).toBe('awaiting');
+
+    const tries = [
+      await decide(engine, 'approve', APPROVER, { id: first.id }),
+      await decide(engine, 'reject', APPROVER, { id: first.id, reason: 'no' }),
+      await decide(engine, 'withdraw', PROPOSER, { id: first.id })
+    ];
+    expect(tries.map((env) => env.errors?.[0]?.code)).toEqual([
+      'not_awaiting',
+      'not_awaiting',
+      'not_awaiting'
+    ]);
+    expect(engine.schemaFor('app').types.Shipment).toBeUndefined();
+    expect(await read(app, first.id)).toMatchObject({
+      status: 'awaiting',
+      applied: false,
+      archived: true
+    });
+  });
+
+  it('refuses a reason that is not a string', async () => {
+    const { engine, app } = await bootGated(GATED);
+    const row = await propose(engine, 'Shipment');
+    for (const op of ['approve', 'reject'] as const) {
+      const env = await decide(engine, op, APPROVER, { id: row.id, reason: 42 });
+      expect(env.errors?.[0]?.code).toBe('invalid_params');
+    }
+    expect((await read(app, row.id)).status).toBe('awaiting');
   });
 
   it('in an ungated namespace a proposal applies at once and cannot be approved', async () => {

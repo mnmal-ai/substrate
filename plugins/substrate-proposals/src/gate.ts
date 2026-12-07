@@ -1,5 +1,7 @@
 /** Opt-in approval gate: which namespaces hold proposals for approval before they apply. */
 
+import type { WhereClause } from '@mnmal-ai/substrate-types';
+
 export const DEFAULT_APPROVE_CAPABILITY = 'substrate.approve';
 
 /** The reserved control-plane namespace, which is never gated. */
@@ -47,3 +49,11 @@ export class Gate {
 export function blocksName(row: Record<string, unknown>): boolean {
   return row.archived !== true && row.status !== 'rejected' && row.status !== 'withdrawn';
 }
+
+/** The status half of {@link blocksName} as a where clause: no status, awaiting or applied. */
+export const HOLDS_NAME_STATUS: WhereClause = {
+  OR: [{ status: { eq: null } }, { status: { in: ['awaiting', 'applied'] } }]
+};
+
+/** {@link blocksName} as a where clause, for reading the rows that hold a name. */
+export const BLOCKS_NAME: WhereClause = { AND: [{ archived: { eq: false } }, HOLDS_NAME_STATUS] };

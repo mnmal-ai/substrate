@@ -1,11 +1,11 @@
 /**
  * Factory for the propose_type mutation resolver.
  *
- * Validates ownership, deduplicates pending proposals, stores the TypeProposal
- * row, applies the type to the live Registry via applyTypeProposal, marks the
- * row applied, and emits a PubSub notification. In a gated namespace it stores
- * the row as `awaiting` and stops; `approve_proposal` applies it later through
- * `applyTypeRow`.
+ * Validates ownership, refuses a name another proposal still holds, stores
+ * the TypeProposal row, applies the type to the live Registry via
+ * applyTypeProposal, marks the row applied, and emits a PubSub notification.
+ * In a gated namespace it stores the row as `awaiting` and stops;
+ * `approve_proposal` applies it later through `applyTypeRow`.
  *
  * Writes route through the autoCRUD `createTypeProposal` resolver on the
  * caller's own transaction when the engine handle is wired (production:
@@ -55,7 +55,7 @@ import {
 } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import { assertNotEngineInjected, type FieldSpecJson } from './field-spec-json.js';
-import { blocksName } from './gate.js';
+import { BLOCKS_NAME, HOLDS_NAME_STATUS } from './gate.js';
 import { storedType } from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { RegistryStore } from './registry-store.js';
@@ -191,12 +191,7 @@ function indexOptionsOf(input: ProposeTypeInput): TypeIndexOptions {
  */
 async function hasStorage(dataset: Dataset, typeName: string): Promise<boolean> {
   const proposals = await dataset.read('TypeProposal', {
-    where: {
-      AND: [
-        { typeName: { eq: typeName } },
-        { OR: [{ status: { eq: null } }, { status: { in: ['awaiting', 'applied'] } }] }
-      ]
-    },
+    where: { AND: [{ typeName: { eq: typeName } }, HOLDS_NAME_STATUS] },
     includeDeleted: true,
     limit: 1
   });
@@ -221,12 +216,10 @@ async function proposeTypeLocked(
   // Step 2 — refuse while another proposal holds the name (not archived,
   // rejected or withdrawn).
   const existing = await args.dataset.read('TypeProposal', {
-    where: {
-      AND: [{ typeName: { eq: typeName } }, { archived: { eq: false } }]
-    },
-    limit: 50
+    where: { AND: [{ typeName: { eq: typeName } }, BLOCKS_NAME] },
+    limit: 1
   });
-  const prior = existing.rows.find(blocksName) as
+  const prior = existing.rows[0] as
     | (Row & { proposedBy: string; proposedAt: Date | string })
     | undefined;
   if (prior !== undefined) {
