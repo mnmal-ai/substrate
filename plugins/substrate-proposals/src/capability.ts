@@ -18,6 +18,7 @@ import {
   ResolverFrameError
 } from '@mnmal-ai/substrate-types';
 import { ProposalError } from './errors.js';
+import { liveStatus } from './gate.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { RegistryStore } from './registry-store.js';
 import { isLiveProposal, lockedInIdOrder, lockedRow } from './row-lock.js';
@@ -222,6 +223,86 @@ export function guardDecisionFields(registry: Registry, types: readonly string[]
     }
     return args;
   });
+}
+
+/** Statuses of a proposal row that is not live and was not applied by a decision. */
+const UNAPPLIED_STATUSES: ReadonlySet<unknown> = new Set(['awaiting', 'rejected', 'withdrawn']);
+
+/**
+ * In a gated namespace (`isGated(namespace)`, asked on each call), for every
+ * caller: a direct create of each of `types` is refused, and an update is
+ * allowed only when it archives the row and nothing else, or touches only
+ * benign fields of a row whose status is 'applied' or null. Archiving or
+ * deleting a row whose status is awaiting, rejected or withdrawn needs
+ * `dropCapability` in the namespace. Everything else is refused
+ * 'gated_direct_write'. A write let through goes on to the gates this one
+ * wraps, so archiving or deleting an applied row stays theirs. The decision
+ * is made on the stored row, found as the write finds it, locked until the
+ * write's transaction ends, and written by its stored id; a row that cannot
+ * be loaded is refused. A mutate array runs per element, an array of updates
+ * or deletes first locking every row it names in id order. A write carrying
+ * TRUSTED_WRITE passes, and an ungated namespace is left as it was.
+ */
+export function gateDirectWrites(
+  registry: Registry,
+  namespace: string,
+  isGated: (ns: string) => boolean,
+  types: readonly string[],
+  dropCapability: string = DEFAULT_DROP_CAPABILITY
+): void {
+  const drop = makeProposePolicy(dropCapability);
+  for (const type of types) {
+    for (const op of ['create', 'update', 'delete'] as const) {
+      const key = `${op}${type}`;
+      const entry = registry.get(key);
+      if (entry === undefined) continue;
+      const { batch, resolver, ...rest } = entry;
+      const refuse = (why: string): ProposalError =>
+        new ProposalError(
+          'gated_direct_write',
+          `${key}: namespace '${namespace}' is gated; ${why}`,
+          { namespace, type }
+        );
+      const guard: RegistryEntryResolver = async (ctx, args) => {
+        const trusted = (args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true;
+        if (trusted || !isGated(namespace)) return resolver(ctx, args);
+        if (op === 'create') {
+          throw refuse(`a ${type} row comes to exist only through its propose mutation`);
+        }
+        const params = Object.fromEntries(
+          Object.entries(args.params ?? {}).filter(([, v]) => v !== undefined)
+        );
+        const row = await lockedRow(type, params.id, args.dataset);
+        if (row === null) throw refuse('the row this write names cannot be loaded to check it');
+        const changes = Object.keys(params).filter((k) => k !== 'id');
+        const removes = op === 'delete' || (changes.length === 1 && params.archived === true);
+        if (removes) {
+          if (UNAPPLIED_STATUSES.has(row.status) && !drop(ctx, args).allow) {
+            throw refuse(
+              `removing a proposal whose status is '${String(row.status)}' needs '${dropCapability}'; its proposer withdraws an awaiting one with withdraw_proposal`
+            );
+          }
+        } else if (!liveStatus(row) || !changes.every((k) => BENIGN_PROPOSAL_FIELDS.has(k))) {
+          throw refuse(
+            `a direct update may only archive a proposal, or change ${[...BENIGN_PROPOSAL_FIELDS].filter((k) => k !== 'id').join(', ')} of an applied one; approve_proposal is the only way a proposal becomes live`
+          );
+        }
+        return resolver(ctx, { ...args, params: { ...args.params, id: row.id } });
+      };
+      const locked = lockedInIdOrder(type, guard);
+      registry.replace(key, {
+        ...rest,
+        resolver: guard,
+        // A create names no stored row to lock, and runs per element.
+        ...(op === 'create'
+          ? {}
+          : {
+              batch: (ctx, list) =>
+                isGated(namespace) || batch === undefined ? locked(ctx, list) : batch(ctx, list)
+            })
+      });
+    }
+  }
 }
 
 /**

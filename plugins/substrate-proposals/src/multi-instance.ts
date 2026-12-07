@@ -35,6 +35,7 @@ import { isProposableNamespace } from './control-plane.js';
 import { ensureStorageAfterCommit } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import type { FieldSpecJson } from './field-spec-json.js';
+import { LIVE_PROPOSAL, LIVE_STATUS } from './gate.js';
 import { defineProposalTypes } from './namespace.js';
 import { CLUSTER_CHANNEL } from './propose-namespace-resolver.js';
 import type { RegistryStore } from './registry-store.js';
@@ -277,13 +278,7 @@ export async function reconcileNamespace(args: ReconcileArgs): Promise<void> {
 
   // TypeProposals first so field additions find their types.
   const typeRows = await binding.dataset.read('TypeProposal', {
-    where: {
-      AND: [
-        { applied: { eq: true } },
-        { supersededByCode: { eq: false } },
-        { archived: { eq: false } }
-      ]
-    },
+    where: LIVE_PROPOSAL,
     // Oldest first by the server-set createdAt, which no caller can write: the first
     // registration of a name wins, so the original definition does.
     orderBy: [{ createdAt: 'asc' }],
@@ -311,13 +306,7 @@ export async function reconcileNamespace(args: ReconcileArgs): Promise<void> {
   }
 
   const fieldRows = await binding.dataset.read('FieldProposal', {
-    where: {
-      AND: [
-        { applied: { eq: true } },
-        { supersededByCode: { eq: false } },
-        { archived: { eq: false } }
-      ]
-    },
+    where: LIVE_PROPOSAL,
     // Oldest first, so successive narrowings of one field land in order.
     orderBy: [{ appliedAt: 'asc' }],
     limit: 10000
@@ -607,7 +596,7 @@ export interface ReconcileClusterArgs {
 export async function reconcileClusterNamespaces(args: ReconcileClusterArgs): Promise<string[]> {
   const controlBinding = args.registryStore.getBinding(args.controlNamespace);
   const rows = await controlBinding.dataset.read('NamespaceProposal', {
-    where: { AND: [{ applied: { eq: true } }, { archived: { eq: false } }] },
+    where: { AND: [{ applied: { eq: true } }, { archived: { eq: false } }, LIVE_STATUS] },
     limit: 10000
   });
   const added: string[] = [];

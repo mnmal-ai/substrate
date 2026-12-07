@@ -1,7 +1,8 @@
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
 import { describe, expect, it } from 'vitest';
-import { BLOCKS_NAME, blocksName, Gate } from '../src/gate.js';
+import { BLOCKS_NAME, blocksName, Gate, LIVE_PROPOSAL } from '../src/gate.js';
 import { createNoopPubSub, createProposalsPlugin } from '../src/index.js';
+import { isLiveProposal } from '../src/row-lock.js';
 import { bootGated } from './_gate.js';
 
 describe('Gate', () => {
@@ -49,6 +50,29 @@ describe('Gate', () => {
     const want = ids.filter((_, i) => blocksName(rows[i] as Record<string, unknown>));
     expect(read.rows.map((r) => r.id).sort()).toEqual([...want].sort());
     expect(want).toHaveLength(4);
+  });
+  it('LIVE_PROPOSAL selects exactly the rows isLiveProposal holds live', async () => {
+    const ds = new MemoryDataset({ namespace: 'app' });
+    const statuses = [undefined, null, 'awaiting', 'applied', 'rejected', 'withdrawn'];
+    const rows = [false, true].flatMap((applied) =>
+      [false, true].flatMap((supersededByCode) =>
+        [false, true].flatMap((archived) =>
+          statuses.map((status) => ({
+            typeName: 'X',
+            applied,
+            supersededByCode,
+            archived,
+            ...(status === undefined ? {} : { status })
+          }))
+        )
+      )
+    );
+    const { ids } = await ds.write('TypeProposal', rows);
+    const read = await ds.read('TypeProposal', { where: LIVE_PROPOSAL, limit: 100 });
+    const want = ids.filter((_, i) => isLiveProposal(rows[i] as Record<string, unknown>));
+    expect(read.rows.map((r) => r.id).sort()).toEqual([...want].sort());
+    // Applied, not superseded, not archived, and no status, a null one or 'applied'.
+    expect(want).toHaveLength(3);
   });
 });
 

@@ -23,6 +23,7 @@ import {
   DEFAULT_DROP_CAPABILITY,
   DEFAULT_INDEX_CAPABILITY,
   DEFAULT_PROPOSE_CAPABILITY,
+  gateDirectWrites,
   gateFieldProposalRemoval,
   gateTypeProposalRemoval,
   guardDecisionFields,
@@ -103,6 +104,14 @@ export function defineProposalTypes(
       gateProposalReferences(ctx.registry, namespace, registryStore);
       stampProposedBy(ctx.registry, PROPOSAL_TYPE_NAMES);
       guardDecisionFields(ctx.registry, PROPOSAL_TYPE_NAMES);
+      // Outermost, so a gated namespace refuses a direct write before any other gate runs.
+      gateDirectWrites(
+        ctx.registry,
+        namespace,
+        (ns) => registryStore.gate.isGated(ns),
+        PROPOSAL_TYPE_NAMES,
+        dropCapability
+      );
     }
   };
 }

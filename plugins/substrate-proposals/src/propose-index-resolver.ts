@@ -59,6 +59,7 @@ import {
 import type { PubSub } from './config.js';
 import { ensureStorageAfterCommit, notifyAfterCommit } from './engine-write.js';
 import { ProposalError, type ProposalErrorCode } from './errors.js';
+import { LIVE_PROPOSAL } from './gate.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { NamespaceBinding, RegistryStore } from './registry-store.js';
 import { isLiveProposal, lockedRow } from './row-lock.js';
@@ -329,14 +330,7 @@ async function proposeIndex(
 async function proposalOf(binding: NamespaceBinding, type: string): Promise<Row | undefined> {
   const [row] = (
     await binding.dataset.read('TypeProposal', {
-      where: {
-        AND: [
-          { typeName: { eq: type } },
-          { applied: { eq: true } },
-          { supersededByCode: { eq: false } },
-          { archived: { eq: false } }
-        ]
-      },
+      where: { AND: [{ typeName: { eq: type } }, LIVE_PROPOSAL] },
       limit: 1
     })
   ).rows;

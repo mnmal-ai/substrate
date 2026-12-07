@@ -15,10 +15,20 @@ import {
   ResolverFrameError,
   type Row
 } from '@mnmal-ai/substrate-types';
+import { liveStatus } from './gate.js';
 
-/** Whether boot applies a proposal row: the predicate replay reads stored rows by. */
+/**
+ * Whether boot applies a proposal row: the predicate replay reads stored rows
+ * by (`LIVE_PROPOSAL` in gate.ts). A row marked applied whose status says it
+ * is awaiting, rejected or withdrawn is not live.
+ */
 export function isLiveProposal(row: Record<string, unknown>): boolean {
-  return row.applied === true && row.supersededByCode === false && row.archived === false;
+  return (
+    row.applied === true &&
+    row.supersededByCode === false &&
+    row.archived === false &&
+    liveStatus(row)
+  );
 }
 
 /** The flags a row starts with when nothing is known of it: as live as it can be. */

@@ -34,7 +34,7 @@ import {
   type ProposeTypeResolverDeps
 } from './propose-type-resolver.js';
 import type { RegistryStore } from './registry-store.js';
-import { isLiveProposal, lockedRow } from './row-lock.js';
+import { lockedRow } from './row-lock.js';
 
 export interface DecideDeps {
   namespace: string;
@@ -93,12 +93,12 @@ async function withProposal(
 }
 
 /**
- * @throws ProposalError `not_awaiting` unless `row` is awaiting and would be
- *   live once applied: an archived or code-superseded row is closed, as boot
- *   replay and peers never apply it
+ * @throws ProposalError `not_awaiting` unless `row` is awaiting, not archived
+ *   and not superseded by code: an archived or code-superseded row is closed,
+ *   as boot replay and peers never apply it
  */
 function assertAwaiting(kind: Kind, row: Row): void {
-  if (row.status === 'awaiting' && isLiveProposal({ ...row, applied: true })) return;
+  if (row.status === 'awaiting' && row.archived === false && row.supersededByCode === false) return;
   const state =
     row.archived === true
       ? 'archived'

@@ -491,7 +491,7 @@ describe('a type proposal in a gated namespace', () => {
     const { engine, app } = await bootGated(GATED);
     const first = await propose(engine, 'Shipment');
     const archived = await engine.mutate({
-      ctx: PROPOSER,
+      ctx: ADMIN,
       frame: {
         'app/updateTypeProposal': { params: { id: first.id, archived: true }, fields: { id: true } }
       }

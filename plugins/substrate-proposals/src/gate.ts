@@ -57,3 +57,23 @@ export const HOLDS_NAME_STATUS: WhereClause = {
 
 /** {@link blocksName} as a where clause, for reading the rows that hold a name. */
 export const BLOCKS_NAME: WhereClause = { AND: [{ archived: { eq: false } }, HOLDS_NAME_STATUS] };
+
+/** Whether a row's status lets it be live: applied, or none (a row from before the gate). */
+export function liveStatus(row: Record<string, unknown>): boolean {
+  return row.status === undefined || row.status === null || row.status === 'applied';
+}
+
+/** {@link liveStatus} as a where clause. */
+export const LIVE_STATUS: WhereClause = {
+  OR: [{ status: { eq: null } }, { status: { eq: 'applied' } }]
+};
+
+/** `isLiveProposal` (row-lock.ts) as a where clause: the TypeProposal and FieldProposal rows boot replays. */
+export const LIVE_PROPOSAL: WhereClause = {
+  AND: [
+    { applied: { eq: true } },
+    { supersededByCode: { eq: false } },
+    { archived: { eq: false } },
+    LIVE_STATUS
+  ]
+};
