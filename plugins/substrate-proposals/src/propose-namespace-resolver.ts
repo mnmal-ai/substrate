@@ -228,7 +228,8 @@ function assertProposable(deps: ProposeNamespaceResolverDeps, ns: unknown): asse
 /**
  * A dropped namespace's name stays reserved: grants and invites name
  * namespaces by string, so a new namespace under an old name would hand the
- * old grantees its rows. Only a drop archives a NamespaceProposal row.
+ * old grantees its rows. A drop archives its NamespaceProposal rows, and so
+ * does an archive by a holder of the drop capability; either retires the name.
  *
  * @throws ProposalError `namespace_retired`
  */
@@ -332,8 +333,10 @@ export async function assertNamespaceStillApplies(
  * namespace, marks the row applied, notifies peers once the caller's
  * transaction commits, and returns the row as stored. Given a `decision` (an
  * approval), it stamps the decision and stores `gated: true`: a namespace
- * approved is gated from birth, on its row and on its binding. The caller
- * holds the namespace's proposal lock.
+ * approved is gated from birth, on its row and on its binding. It stores
+ * `gated: true` too when it adopts a binding that is already gated, so the
+ * row replayed at the next boot keeps it gated. The caller holds the
+ * namespace's proposal lock.
  *
  * @throws ProposalError `dataset_not_provisioned` or `engine_not_wired`
  */
@@ -346,7 +349,9 @@ export async function applyNamespaceRow(
 ): Promise<Row> {
   const ns = String(row.ns);
   const { dataset, engine } = installTarget(deps, ns);
-  const gated = decision !== undefined;
+  const gated =
+    decision !== undefined ||
+    (deps.registryStore.has(ns) && deps.registryStore.getBinding(ns).gated === true);
 
   // Steps 5+6 — append to engine + install TypeProposal/FieldProposal on
   // the new ns + stash the binding. Shared with the cluster listener and
@@ -378,7 +383,8 @@ export async function applyNamespaceRow(
     applied: true,
     appliedAt: new Date(),
     status: 'applied',
-    ...(gated ? { gated, ...decision } : {})
+    ...(gated ? { gated } : {}),
+    ...decision
   };
   await writeInTx(
     deps.registryStore.getBinding(deps.controlNamespace).registry,

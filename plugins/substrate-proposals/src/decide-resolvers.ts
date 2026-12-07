@@ -222,20 +222,20 @@ export function makeApproveProposalResolver(deps: DecideDeps): RegistryEntryReso
 }
 
 /**
- * `reject_proposal { id, reason }` in `home`, once `authorise` passes: the row
- * ends `rejected`, frees its name, and stays for the record.
+ * `reject_proposal { id, reason }` in `home`, once `authorise` passes, before
+ * any lock: the row ends `rejected`, frees its name, and stays for the record.
  */
 function rejectIn(
   home: Home,
   authorise: (ctx: RequestContext, args: ResolverArgs) => void = () => {}
 ): RegistryEntryResolver {
   return async (ctx, args) => {
+    authorise(ctx, args);
     const reason = reasonOf(args);
     if (reason === undefined || reason.trim() === '') {
       throw new ProposalError('reason_required', 'a rejection needs a reason', { param: 'reason' });
     }
     return withProposal(home, args, async (kind, row, held) => {
-      authorise(ctx, held);
       assertAwaiting(kind, row);
       return closeRow(home, ctx, held, kind, row, {
         status: 'rejected',
@@ -279,7 +279,8 @@ export function makeWithdrawProposalResolver(deps: DecideDeps): RegistryEntryRes
 /**
  * The control plane's approve and reject carry no registry policy: the
  * resolver checks the approve capability itself, where the change lands. For
- * a NamespaceProposal that is the control plane, as for proposing one.
+ * a NamespaceProposal that is the control plane, as for proposing one, so
+ * the check needs no row and runs before any lock.
  *
  * @throws ResolverFrameError `policy_denied` when the caller does not hold it there
  */
@@ -303,14 +304,14 @@ function approveCapabilityCheck(
 /**
  * `_system_proposals/approve_proposal { id, reason? }` on a NamespaceProposal:
  * as `approve_proposal` in a namespace, once the approve capability check
- * passes. Approval installs the namespace gated from birth.
+ * passes, before any lock. Approval installs the namespace gated from birth.
  */
 export function makeControlApproveResolver(deps: ControlDecideDeps): RegistryEntryResolver {
   const authorise = approveCapabilityCheck(deps);
   return async (ctx, args) => {
+    authorise(ctx, args);
     const reason = reasonOf(args);
     return withProposal(controlHome(deps), args, async (kind, row, held) => {
-      authorise(ctx, held);
       assertAwaiting(kind, row);
       assertNotProposer(ctx, row);
       await assertNamespaceStillApplies(deps.namespace, held, row);

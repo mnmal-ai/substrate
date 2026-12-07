@@ -40,6 +40,7 @@ import {
   TRUSTED_WRITE
 } from './capability.js';
 import { notifyAfterCommit } from './engine-write.js';
+import { ProposalError } from './errors.js';
 import type { RegistryStore } from './registry-store.js';
 import { lockedInIdOrder, lockedRow } from './row-lock.js';
 
@@ -110,18 +111,67 @@ export function defineControlPlaneTypes(
       gateActionProposalWrites(ctx.registry, dropCapability, actionArchived);
       stampProposedBy(ctx.registry, CONTROL_TYPE_NAMES);
       guardDecisionFields(ctx.registry, ['NamespaceProposal']);
-      // Outermost. The control plane is never gated itself: under
-      // gateNewNamespaces its NamespaceProposal rows are held as a gated
-      // namespace's proposal records are.
+      holdGatedNames(ctx.registry);
+      // Outermost. The control plane is never gated itself: its
+      // NamespaceProposal rows are held as a gated namespace's proposal
+      // records are, every row under gateNewNamespaces, and a gated
+      // namespace's record whatever the switch says.
       gateDirectWrites(
         ctx.registry,
         CONTROL_NAMESPACE,
         () => registryStore.gate.gateNewNamespaces,
         ['NamespaceProposal'],
-        dropCapability
+        dropCapability,
+        {
+          because: 'new namespaces wait for approval (gateNewNamespaces)',
+          row: (row) =>
+            row.gated === true
+              ? `namespace '${String(row.ns)}' is gated, so its record is held`
+              : undefined
+        }
       );
     }
   };
+}
+
+/**
+ * A gated namespace keeps its record, whatever `gateNewNamespaces` says: a
+ * client create of a NamespaceProposal naming it, or an update moving a row
+ * onto it, is refused `gated_direct_write` while any row for that name, an
+ * archived one included, has `gated: true`. Without this, a second record
+ * for the name, written without `gated`, could replace it at the next boot.
+ * The check takes no lock: a record that races an approval of the same name
+ * past it is still installed gated, as boot and peers gate a name any row of
+ * which is gated. A write carrying TRUSTED_WRITE passes. Both entries run per
+ * element: the direct-write gate around them routes a mutate array through
+ * them.
+ */
+function holdGatedNames(registry: Registry): void {
+  for (const key of ['createNamespaceProposal', 'updateNamespaceProposal']) {
+    const entry = registry.get(key);
+    if (entry === undefined) continue;
+    const { batch: _batch, resolver, ...rest } = entry;
+    const guard: RegistryEntryResolver = async (ctx, args) => {
+      const ns = args.params?.ns;
+      const trusted = (args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true;
+      if (trusted || typeof ns !== 'string' || args.dataset === undefined) {
+        return resolver(ctx, args);
+      }
+      const gated = await args.dataset.read('NamespaceProposal', {
+        where: { AND: [{ ns: { eq: ns } }, { gated: { eq: true } }] },
+        limit: 1
+      });
+      if (gated.rows.length > 0) {
+        throw new ProposalError(
+          'gated_direct_write',
+          `${key}: namespace '${ns}' is gated, so no client write gives it another record`,
+          { namespace: CONTROL_NAMESPACE, type: 'NamespaceProposal' }
+        );
+      }
+      return resolver(ctx, args);
+    };
+    registry.replace(key, { ...rest, resolver: guard });
+  }
 }
 
 /** Whether an update's params only archive its row: `{ id, archived: true }`. */

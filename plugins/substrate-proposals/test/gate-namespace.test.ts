@@ -76,6 +76,14 @@ function nsRow(over: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
+/** Writes two live rows for `lab`, one gated and one not, in the order `gatedFirst` says. */
+async function seedTwoLive(control: MemoryDataset, gatedFirst: boolean): Promise<void> {
+  const rows = [nsRow({ gated: true, proposedBy: 'one' }), nsRow({ proposedBy: 'two' })];
+  for (const row of gatedFirst ? rows : rows.reverse()) {
+    await control.write('NamespaceProposal', [row]);
+  }
+}
+
 /**
  * Boots with `app` owned and a dataset provisioned for `lab` and each of
  * `more`; `seed` writes control-plane rows before boot.
@@ -364,6 +372,15 @@ describe('a new namespace under gateNewNamespaces', () => {
     await waiting(engine);
   });
 
+  it('a second proposal for a name another key awaits on is refused', async () => {
+    const { engine, control } = await boot();
+    await waiting(engine);
+    const other = as('agent2', ['read', 'mutate', 'substrate.propose']);
+    expect((await sendPropose(engine, other)).errors?.[0]?.code).toBe('namespace_already_proposed');
+    expect(await all(control)).toHaveLength(1);
+    expect(engine.namespaceState('lab')).toBe('absent');
+  });
+
   it('the proposer cannot approve its own namespace', async () => {
     const { engine, control } = await boot();
     const row = await waiting(engine, EVERY);
@@ -391,6 +408,13 @@ describe('a new namespace under gateNewNamespaces', () => {
         ['reject', { id: row.id, reason: 'no' }]
       ] as const) {
         const env = await decide(engine, op, who, params);
+        expect({ op, code: env.errors?.[0]?.code }).toEqual({ op, code: 'policy_denied' });
+      }
+    }
+    // Checked before the row is looked for, or a reason asked for.
+    for (const params of [{ id: randomUUID() }, { id: row.id }]) {
+      for (const op of ['approve', 'reject'] as const) {
+        const env = await decide(engine, op, proposerToo, params);
         expect({ op, code: env.errors?.[0]?.code }).toEqual({ op, code: 'policy_denied' });
       }
     }
@@ -528,6 +552,7 @@ describe('writing NamespaceProposal rows directly under gateNewNamespaces', () =
     for (const applied of [true, false]) {
       const env = await write(engine, who, 'createNamespaceProposal', params(applied));
       expect(env.errors?.[0]?.code).toBe('gated_direct_write');
+      expect(env.errors?.[0]?.message).toContain('new namespaces wait for approval');
     }
     const array = await write(engine, who, 'createNamespaceProposal', [params(true)]);
     expect(array.errors?.[0]?.code).toBe('gated_direct_write');
@@ -677,8 +702,145 @@ describe('writing NamespaceProposal rows directly under gateNewNamespaces', () =
   });
 });
 
+describe('a gated namespace stays gated whatever the switch says', () => {
+  /** Boots under the switch, approves `lab`, and reboots with `config`. */
+  async function approvedThenRebooted(config: Partial<ProposalsPluginConfig>) {
+    const booted = await boot(NEW, async () => {}, ['other']);
+    const row = await waiting(booted.engine);
+    await decided(booted.engine, 'approve', APPROVER, { id: row.id });
+    return { ...booted, row, engine: await booted.reboot(config) };
+  }
+
+  it.each(KEYS)(
+    '%s cannot delete, re-point or un-gate its record, or give the name a second one, with the switch off',
+    async (_n, who) => {
+      const { engine, control, reboot, row } = await approvedThenRebooted({});
+      const before = await stored(control, row.id);
+      const del = await write(engine, who, 'deleteNamespaceProposal', { id: row.id });
+      expect(del.errors?.[0]?.code).toBe('gated_direct_write');
+      expect(del.errors?.[0]?.message).toContain("namespace 'lab' is gated, so its record is held");
+      expect(await stored(control, row.id)).toEqual(before);
+      await refusedUpdates(engine, control, who, row.id, [
+        { applied: false },
+        { gated: false },
+        { ns: 'other' },
+        { supersededByCode: true },
+        { archived: false },
+        { appliedAt: T0 }
+      ]);
+      const create = await write(engine, who, 'createNamespaceProposal', {
+        ns: 'lab',
+        proposedAt: T0,
+        proposedReason: 'r',
+        applied: true,
+        appliedAt: T0,
+        supersededByCode: false,
+        archived: false
+      });
+      expect(create.errors?.[0]?.code).toBe('gated_direct_write');
+      const other = await proposeNs(engine, PROPOSER, 'other');
+      const moved = await write(engine, who, 'updateNamespaceProposal', {
+        id: other.id,
+        ns: 'lab'
+      });
+      expect(moved.errors?.[0]?.code).toBe('gated_direct_write');
+      expect((await stored(control, other.id))?.ns).toBe('other');
+      expect((await sendPropose(engine)).errors?.[0]?.code).toBe('namespace_already_proposed');
+      expect(await stored(control, row.id)).toEqual(before);
+      for (const [config, typeName] of [
+        [{}, 'Sample'],
+        [NEW, 'Other']
+      ] as const) {
+        const restarted = await reboot(config);
+        expect((await proposeType(restarted, 'lab', typeName)).status).toBe('awaiting');
+      }
+    }
+  );
+
+  it('its record still takes benign notes, and an admin archive retires the name for good', async () => {
+    const { engine, control, reboot, row } = await approvedThenRebooted({});
+    const note = await write(engine, PROPOSER, 'updateNamespaceProposal', {
+      id: row.id,
+      proposedReason: 'clearer'
+    });
+    expect(note.errors).toBeUndefined();
+    const archive = await write(engine, ADMIN, 'updateNamespaceProposal', {
+      id: row.id,
+      archived: true
+    });
+    expect(archive.errors).toBeUndefined();
+    expect((await sendPropose(engine)).errors?.[0]?.code).toBe('namespace_retired');
+    const create = await write(engine, ADMIN, 'createNamespaceProposal', {
+      ns: 'lab',
+      proposedAt: T0,
+      proposedReason: 'r',
+      applied: true,
+      appliedAt: T0,
+      supersededByCode: false,
+      archived: false
+    });
+    expect(create.errors?.[0]?.code).toBe('gated_direct_write');
+    const del = await write(engine, ADMIN, 'deleteNamespaceProposal', { id: row.id });
+    expect(del.errors?.[0]?.code).toBe('gated_direct_write');
+    expect(await all(control)).toHaveLength(1);
+    expect((await reboot({})).namespaceState('lab')).toBe('absent');
+  });
+
+  it('a record written again for a gated binding is gated, and stays so under either setting', async () => {
+    const { engine, control, reboot, row } = await approvedThenRebooted({});
+    // Forced: the record gone from the store while the namespace is still installed here.
+    await control.purge('NamespaceProposal', [row.id as string]);
+    const again = await proposeNs(engine);
+    expect(again).toMatchObject({ applied: true, status: 'applied', gated: true });
+    for (const [config, typeName] of [
+      [{}, 'Sample'],
+      [NEW, 'Other']
+    ] as const) {
+      const restarted = await reboot(config);
+      expect((await proposeType(restarted, 'lab', typeName)).status).toBe('awaiting');
+    }
+  });
+
+  it.each([
+    ['the gated row first', true],
+    ['the gated row second', false]
+  ])(
+    'two live rows for one name, %s: gated at boot under either setting',
+    async (_n, gatedFirst) => {
+      const { engine, reboot } = await boot({}, (control) => seedTwoLive(control, gatedFirst));
+      expect((await proposeType(engine, 'lab', 'Sample')).status).toBe('awaiting');
+      expect((await proposeType(await reboot(NEW), 'lab', 'Other')).status).toBe('awaiting');
+    }
+  );
+
+  it('a name approved gated installs gated from another live record, its own archived', async () => {
+    // What an approval racing a direct create, then an archive of the approved record, would leave.
+    const { engine, reboot } = await boot({}, async (control) => {
+      await control.write('NamespaceProposal', [
+        nsRow({ gated: true, archived: true, proposedBy: 'one' }),
+        nsRow({ proposedBy: 'two' })
+      ]);
+    });
+    expect(engine.namespaceState('lab')).toBe('live');
+    expect((await proposeType(engine, 'lab', 'Sample')).status).toBe('awaiting');
+    expect((await proposeType(await reboot(NEW), 'lab', 'Other')).status).toBe('awaiting');
+  });
+
+  it("with the switch off, a namespace never gated keeps today's behaviour: its record can be deleted and proposed again", async () => {
+    const { engine, control } = await boot({});
+    const row = await proposeNs(engine);
+    const del = await write(engine, PROPOSER, 'deleteNamespaceProposal', { id: row.id });
+    expect(del.errors).toBeUndefined();
+    expect(await stored(control, row.id)).toBeUndefined();
+    const again = await proposeNs(engine);
+    expect(again).toMatchObject({ applied: true, status: 'applied' });
+    expect(again.gated ?? null).toBeNull();
+    expect((await proposeType(engine, 'lab', 'Sample')).status).toBe('applied');
+  });
+});
+
 describe('peers and the cluster channels', () => {
-  it('a peer installs an approved namespace gated, and not an awaiting one', async () => {
+  it('a peer installs an approved namespace gated; a gating host installs only behind a live row', async () => {
     const datasets = new MemoryDatasetRegistry();
     for (const ns of ['app', CP, 'lab', 'lab2', 'lab3']) {
       datasets.set(ns, new MemoryDataset({ namespace: ns }));
@@ -694,15 +856,49 @@ describe('peers and the cluster channels', () => {
     expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
 
     await waiting(a, PROPOSER, 'lab2');
-    // A message naming a namespace whose only row awaits installs it nowhere.
-    await pubsub.notify(CLUSTER_CHANNEL, 'lab2');
-    expect(a.namespaceState('lab2')).toBe('absent');
-    expect(b.namespaceState('lab2')).toBe('absent');
-    // With no row at all, a host gating new namespaces installs nothing; one
-    // that does not keeps the old behaviour for a control plane it does not share.
-    await pubsub.notify(CLUSTER_CHANNEL, 'lab3');
-    expect(a.namespaceState('lab3')).toBe('absent');
-    expect(b.namespaceState('lab3')).toBe('live');
+    // A message naming a namespace with no live row: a host gating new
+    // namespaces installs nothing; one that does not installs it whatever
+    // the rows say, ungated.
+    for (const ns of ['lab2', 'lab3']) {
+      await pubsub.notify(CLUSTER_CHANNEL, ns);
+      expect(a.namespaceState(ns)).toBe('absent');
+      expect(b.namespaceState(ns)).toBe('live');
+    }
+  });
+
+  it('a host not gating new namespaces installs a peer namespace whatever its own control plane holds', async () => {
+    const pubsub = new Loopback();
+    const provisioned = (): MemoryDatasetRegistry => {
+      const datasets = new MemoryDatasetRegistry();
+      for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
+      return datasets;
+    };
+    const [onA, onB] = [provisioned(), provisioned()];
+    await (onB.get(CP) as MemoryDataset).write('NamespaceProposal', [
+      nsRow({ applied: false, appliedAt: null, status: undefined })
+    ]);
+    const a = await instance(onA, pubsub, {});
+    const b = await instance(onB, pubsub, {});
+    expect(b.namespaceState('lab')).toBe('absent');
+    await proposeNs(a);
+    expect(b.namespaceState('lab')).toBe('live');
+    expect((await proposeType(b, 'lab', 'Sample')).status).toBe('applied');
+  });
+
+  it.each([
+    ['the gated row first', true],
+    ['the gated row second', false]
+  ])('two live rows for one name, %s: a peer installs it gated', async (_n, gatedFirst) => {
+    const datasets = new MemoryDatasetRegistry();
+    for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
+    const pubsub = new Loopback();
+    const a = await instance(datasets, pubsub, {});
+    const b = await instance(datasets, pubsub, {});
+    await seedTwoLive(datasets.get(CP) as MemoryDataset, gatedFirst);
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    for (const engine of [a, b]) expect(engine.namespaceState('lab')).toBe('live');
+    expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
+    expect((await proposeType(a, 'lab', 'Other')).status).toBe('awaiting');
   });
 
   it('a drop message is ignored only while a live row stands behind the namespace', async () => {

@@ -225,6 +225,14 @@ export function guardDecisionFields(registry: Registry, types: readonly string[]
   });
 }
 
+/** Records held one by one, whatever `isGated` says (see {@link gateDirectWrites}). */
+export interface HeldRecords {
+  /** Opens a refusal while `isGated` holds every write, in place of "namespace '<ns>' is gated". */
+  because: string;
+  /** Opens a refusal for a stored row held on its own; undefined when it is not held. */
+  row: (row: Record<string, unknown>) => string | undefined;
+}
+
 /**
  * In a gated namespace (`isGated(namespace)`, asked on each call), for every
  * caller: a direct create of each of `types` is refused, and an update is
@@ -239,48 +247,63 @@ export function guardDecisionFields(registry: Registry, types: readonly string[]
  * be loaded is refused. A mutate array runs per element, an array of updates
  * or deletes first locking every row it names in id order. A write carrying
  * TRUSTED_WRITE passes, and an ungated namespace is left as it was.
+ *
+ * Given `held`, every update and delete loads its stored row, and a row
+ * `held.row` names is held by the same rules whatever `isGated` says, and is
+ * never deleted; arrays then always run per element.
  */
 export function gateDirectWrites(
   registry: Registry,
   namespace: string,
   isGated: (ns: string) => boolean,
   types: readonly string[],
-  dropCapability: string = DEFAULT_DROP_CAPABILITY
+  dropCapability: string = DEFAULT_DROP_CAPABILITY,
+  held?: HeldRecords
 ): void {
   const drop = makeProposePolicy(dropCapability);
+  const because = held?.because ?? `namespace '${namespace}' is gated`;
   for (const type of types) {
     for (const op of ['create', 'update', 'delete'] as const) {
       const key = `${op}${type}`;
       const entry = registry.get(key);
       if (entry === undefined) continue;
       const { batch, resolver, ...rest } = entry;
-      const refuse = (why: string): ProposalError =>
-        new ProposalError(
-          'gated_direct_write',
-          `${key}: namespace '${namespace}' is gated; ${why}`,
-          { namespace, type }
-        );
+      const refuse = (opening: string, why: string): ProposalError =>
+        new ProposalError('gated_direct_write', `${key}: ${opening}; ${why}`, { namespace, type });
       const guard: RegistryEntryResolver = async (ctx, args) => {
         const trusted = (args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true;
-        if (trusted || !isGated(namespace)) return resolver(ctx, args);
+        const gated = isGated(namespace);
+        if (trusted || (!gated && (held === undefined || op === 'create'))) {
+          return resolver(ctx, args);
+        }
         if (op === 'create') {
-          throw refuse(`a ${type} row comes to exist only through its propose mutation`);
+          throw refuse(because, `a ${type} row comes to exist only through its propose mutation`);
         }
         const params = Object.fromEntries(
           Object.entries(args.params ?? {}).filter(([, v]) => v !== undefined)
         );
         const row = await lockedRow(type, params.id, args.dataset);
-        if (row === null) throw refuse('the row this write names cannot be loaded to check it');
+        const own = row === null ? undefined : held?.row(row);
+        if (!gated && own === undefined) return resolver(ctx, args);
+        const opening = own ?? because;
+        if (row === null) {
+          throw refuse(opening, 'the row this write names cannot be loaded to check it');
+        }
+        if (own !== undefined && op === 'delete') {
+          throw refuse(opening, 'no client deletes it');
+        }
         const changes = Object.keys(params).filter((k) => k !== 'id');
         const removes = op === 'delete' || (changes.length === 1 && params.archived === true);
         if (removes) {
           if (!liveStatus(row) && !drop(ctx, args).allow) {
             throw refuse(
+              opening,
               `removing a proposal whose status is '${String(row.status)}' needs '${dropCapability}'; its proposer withdraws an awaiting one with withdraw_proposal`
             );
           }
         } else if (!liveStatus(row) || !changes.every((k) => BENIGN_PROPOSAL_FIELDS.has(k))) {
           throw refuse(
+            opening,
             `a direct update may only archive a proposal, or change ${[...BENIGN_PROPOSAL_FIELDS].filter((k) => k !== 'id').join(', ')} of an applied one; approve_proposal is the only way a proposal becomes live`
           );
         }
@@ -295,7 +318,9 @@ export function gateDirectWrites(
           ? {}
           : {
               batch: (ctx, list) =>
-                isGated(namespace) || batch === undefined ? locked(ctx, list) : batch(ctx, list)
+                held !== undefined || isGated(namespace) || batch === undefined
+                  ? locked(ctx, list)
+                  : batch(ctx, list)
             })
       });
     }
