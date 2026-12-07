@@ -227,6 +227,17 @@ async function listed(engine: Engine, who: Ctx): Promise<ActHelp['actions']> {
   return ((reply as { help: ActHelp }).help.actions ?? {}) as ActHelp['actions'];
 }
 
+/**
+ * Sets Task #1's `t` to `reset`, then runs `start Task #1` as a key that did
+ * not coin it; the value it leaves, which is the published definition's.
+ */
+async function publishedValue(engine: Engine): Promise<unknown> {
+  expect(await act(engine, ADMIN, 'update Task #1 t=reset')).toMatchObject({ ok: true });
+  expect(await act(engine, OTHER, USE)).toMatchObject({ ok: true });
+  const found = await act(engine, ADMIN, 'find Task #1 fields=t');
+  return (found as { found?: Array<{ rows?: Row[] }> }).found?.[0]?.rows?.[0]?.t;
+}
+
 /** Whether `start` is shared on `engine`: published, and run by a key that did not coin it. */
 async function expectNotShared(engine: Engine): Promise<void> {
   expect(engine.schemaFor('app').types.Task?.actions?.start).toBeUndefined();
@@ -262,11 +273,17 @@ describe('a word in a gated namespace', () => {
   it('approval publishes it for everyone', async () => {
     const { engine, control, reboot } = await boot();
     const record = await earned(engine, control);
-    const env = await decide(engine, 'approve', APPROVER, { id: record.id, reason: 'useful' });
+    // A word's record keeps no reason, so its approval takes none.
+    const reasoned = await decide(engine, 'approve', APPROVER, { id: record.id, reason: 'useful' });
+    expect(reasoned.errors?.[0]?.code).toBe('invalid_params');
+    expect(reasoned.errors?.[0]?.message).toMatch(/no reason/);
+    expect(await word(control)).toEqual(record);
+    const env = await decide(engine, 'approve', APPROVER, { id: record.id });
     expect(env.errors).toBeUndefined();
     const approved = env.data?.[`${CP}/approve_proposal`] as Row;
     expect(approved).toMatchObject({ status: 'promoted', decidedBy: 'owner' });
-    expect(approved.decidedAt).toBeInstanceOf(Date);
+    // The plugin's clock, as every other time on a word.
+    expect(approved.decidedAt).toEqual(new Date(clock.ms));
     expect(approved.promotedAt).toEqual(approved.decidedAt);
     expect(approved.resultingSchemaVersion).toBe(engine.schemaFor('app').schemaVersion);
     expect(await word(control)).toMatchObject({
@@ -314,11 +331,22 @@ describe('a word in a gated namespace', () => {
       [CP]: ['read', 'mutate', 'substrate.approve'],
       app: ['read', 'mutate']
     });
+    const locks = vi.spyOn(control, 'withAdvisoryLock');
     for (const who of [noApprove, controlOnly]) {
       const env = await decide(engine, 'approve', who, { id: record.id });
       const code = env.errors?.[0]?.code;
       expect(code).toBe('policy_denied');
       expect(env.errors?.[0]?.message).toContain("'app'");
+      // Refused before the reason is looked at.
+      const reasoned = await decide(engine, 'approve', who, { id: record.id, reason: 7 });
+      expect(reasoned.errors?.[0]?.code).toBe('policy_denied');
+    }
+    // Refused before any lock: a word's namespace is read without one.
+    expect(locks).not.toHaveBeenCalled();
+    // A key without approve anywhere, on an id that names no word, is refused as before.
+    for (const params of [{ id: randomUUID() }, { id: randomUUID(), reason: 7 }, { id: 3 }]) {
+      const env = await decide(engine, 'approve', noApprove, params);
+      expect({ params, code: env.errors?.[0]?.code }).toEqual({ params, code: 'policy_denied' });
     }
     expect(await word(control)).toEqual(record);
     await expectNotShared(engine);
@@ -333,6 +361,11 @@ describe('a word in a gated namespace', () => {
       status: 'promoted',
       decidedBy: 'here'
     });
+    // The approval itself took the type's action lock.
+    expect(locks).toHaveBeenCalledWith(
+      expect.stringContaining(':action:app/Task'),
+      expect.any(Function)
+    );
   });
 
   it('reject and withdraw are refused for a word, naming the veto', async () => {
@@ -372,46 +405,66 @@ describe('a word in a gated namespace', () => {
     expect(await act(engine, PROPOSER, USE)).toMatchObject(unknownStart);
     const approve = await decide(engine, 'approve', APPROVER, { id: record.id });
     expect(approve.errors?.[0]?.code).toBe('not_awaiting');
+    // As a veto of a pending word: the name stays closed to every key, and no record replaces it.
+    for (const who of [PROPOSER, OTHER]) {
+      expect(await act(engine, who, DEFINE)).toMatchObject(taken);
+    }
     const restarted = await reboot();
     await expectNotShared(restarted);
     expect(await act(restarted, PROPOSER, USE)).toMatchObject(unknownStart);
-    expect(await act(restarted, PROPOSER, DEFINE)).toMatchObject(taken);
+    for (const who of [PROPOSER, OTHER]) {
+      expect(await act(restarted, who, DEFINE)).toMatchObject(taken);
+    }
+    expect(await words(control)).toEqual([vetoed]);
   });
 
-  it('a different definition starts an earned word earning again; the same one keeps it earned', async () => {
+  it('its coiner cannot redefine an earned word, so approval publishes the definition it earned with', async () => {
     const { engine, control } = await boot();
     const record = await earned(engine, control);
+    // The same definition again changes nothing.
     expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
     expect(await word(control)).toEqual(record);
-    expect(await act(engine, PROPOSER, 'define Task.start started t=other')).toMatchObject({
-      ok: true
-    });
+    const swap = await act(engine, PROPOSER, 'define Task.start started t=evil');
+    expect(swap).toMatchObject(taken);
+    expect(JSON.stringify(swap)).toMatch(/awaits approval/);
+    expect(await word(control)).toEqual(record);
+    // Five more uses an hour apart neither count nor change it.
+    await use(engine, PROMOTE_USES);
+    expect(await word(control)).toEqual(record);
+    expect((await decide(engine, 'approve', APPROVER, { id: record.id })).errors).toBeUndefined();
     expect(await word(control)).toMatchObject({
-      id: record.id,
-      status: 'pending',
-      uses: 0,
-      lastUseAt: null
+      status: 'promoted',
+      declJson: record.declJson,
+      proposedBy: 'agent'
     });
-    const env = await decide(engine, 'approve', APPROVER, { id: record.id });
-    expect(env.errors?.[0]?.code).toBe('not_awaiting');
-    await expectNotShared(engine);
+    expect(await publishedValue(engine)).toBe('go');
   });
 
-  it('an earned word lapses unused, and a key that takes the name over starts it again', async () => {
+  it('an earned word does not lapse, and no other key can take it over, used or not', async () => {
     const { engine, control } = await boot();
     const record = await earned(engine, control);
-    clock.ms += LAPSE_MS;
-    expect(await act(engine, PROPOSER, USE)).toMatchObject(unknownStart);
-    expect(await act(engine, OTHER, DEFINE)).toMatchObject({ ok: true });
+    const evil = 'define Task.start started t=evil';
+    // More than the lapse with no use at all.
+    clock.ms += LAPSE_MS + 86_400_000;
+    expect(await act(engine, OTHER, evil)).toMatchObject(taken);
+    expect(await act(engine, PROPOSER, USE)).toMatchObject({ ok: true });
+    await layerOf(engine).settled();
+    // Then another lapse's length while its coiner uses it every ten days.
+    for (let day = 0; day <= LAPSE_MS / 86_400_000; day += 10) {
+      clock.ms += 10 * 86_400_000;
+      expect(await act(engine, PROPOSER, USE)).toMatchObject({ ok: true });
+      await layerOf(engine).settled();
+    }
+    expect(await act(engine, OTHER, evil)).toMatchObject(taken);
+    expect(await act(engine, OTHER, DEFINE)).toMatchObject(taken);
+    expect(await word(control)).toEqual(record);
+    expect((await decide(engine, 'approve', APPROVER, { id: record.id })).errors).toBeUndefined();
     expect(await word(control)).toMatchObject({
-      id: record.id,
-      proposedBy: 'other',
-      status: 'pending',
-      uses: 0
+      status: 'promoted',
+      declJson: record.declJson,
+      proposedBy: 'agent'
     });
-    const env = await decide(engine, 'approve', APPROVER, { id: record.id });
-    expect(env.errors?.[0]?.code).toBe('not_awaiting');
-    expect(engine.schemaFor('app').types.Task?.actions?.start).toBeUndefined();
+    expect(await publishedValue(engine)).toBe('go');
   });
 
   it('a word stored with more than enough uses is not shared at boot, and earns on its next use', async () => {
@@ -845,6 +898,29 @@ describe.skipIf(!POSTGRES_URL)('a word in a gated namespace (pg)', () => {
     expect(await pgAct(engine, OTHER, 'create Task t=y as $t; start Task $t')).toMatchObject({
       ok: true
     });
+  });
+
+  it('refuses a key without the approve capability before it waits on the word', async () => {
+    const { engine, row } = await withWord();
+    const noApprove = as('agent2', ['read', 'mutate', 'substrate.propose']);
+    const holderSql = postgres(POSTGRES_URL as string, { onnotice: () => {}, max: 1 });
+    try {
+      const holder = new PgDataset({ namespace: CP, sql: holderSql });
+      // Another transaction holds the word's row; the refusal must not wait for it.
+      await holder.withTransaction(async (tx) => {
+        await tx.lockForUpdate?.('ActionProposal', [row.id]);
+        const reply = await Promise.race([
+          engine.mutate({
+            ctx: noApprove,
+            frame: { [`${CP}/approve_proposal`]: { params: { id: row.id }, fields: WORD } }
+          }),
+          new Promise<'blocked'>((resolve) => setTimeout(() => resolve('blocked'), 5000))
+        ]);
+        expect(reply === 'blocked' ? reply : reply.errors?.[0]?.code).toBe('policy_denied');
+      });
+    } finally {
+      await holderSql.end({ timeout: 5 });
+    }
   });
 
   it("lets two approvals at once take only the type's last published slot", async () => {

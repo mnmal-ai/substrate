@@ -213,10 +213,15 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
         policy
       });
 
-      // Deciding a NamespaceProposal. Approve and reject check the approve
-      // capability in the resolver; withdraw is the proposer's, under the
-      // propose capability.
-      const controlDecide = { namespace: namespaceDeps, registryStore, layer: () => actionLayer };
+      // Deciding a NamespaceProposal or an earned coined word. Approve and
+      // reject check the approve capability in the resolver; withdraw is the
+      // proposer's, under the propose capability.
+      const controlDecide = {
+        namespace: namespaceDeps,
+        registryStore,
+        layer: () => actionLayer,
+        now
+      };
       ctx.registry.register('approve_proposal', {
         kind: 'mutation',
         resolver: makeControlApproveResolver(controlDecide)

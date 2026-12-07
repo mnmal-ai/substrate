@@ -81,11 +81,13 @@ export function isPrivate(status: unknown): boolean {
 }
 
 /**
- * Whether a pending or earned word has gone unused for {@link LAPSE_MS},
- * counted from its last counted use or its latest (re)definition, whichever
- * is later.
+ * Whether a pending word has gone unused for {@link LAPSE_MS}, counted from
+ * its last counted use or its latest (re)definition, whichever is later. An
+ * earned word never lapses: it stays its proposer's, as it stands, until it
+ * is approved or vetoed.
  */
 export function isLapsed(row: Row, now: Date): boolean {
+  if (row.status === 'earned') return false;
   return now.getTime() - Math.max(time(row.lastUseAt), time(row.proposedAt)) >= LAPSE_MS;
 }
 
@@ -389,8 +391,8 @@ export class ProposalActionLayer implements ActionLayer {
   }
 
   /**
-   * Who holds `name` on `qualifiedType` at `now`: nobody, `proposer` (pending
-   * or earned, lapsed or not), someone else (pending or earned and not lapsed,
+   * Who holds `name` on `qualifiedType` at `now`: nobody, `proposer` (pending,
+   * lapsed or not, or earned), someone else (pending and not lapsed, earned,
    * or promoted for everyone), or nobody ever again. Another proposer's lapsed
    * word holds nothing: a define of its name takes its record over.
    */

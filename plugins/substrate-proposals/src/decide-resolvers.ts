@@ -57,6 +57,8 @@ export interface ControlDecideDeps {
   namespace: ProposeNamespaceResolverDeps;
   registryStore: RegistryStore;
   layer: () => ProposalActionLayer | undefined;
+  /** The plugin's clock, which a word's decision times come from, as its other times do. */
+  now: () => Date;
 }
 
 type Kind = 'TypeProposal' | 'FieldProposal' | 'NamespaceProposal' | 'ActionProposal';
@@ -69,8 +71,6 @@ interface Home {
   registryStore: RegistryStore;
   dataset: () => Dataset;
   kinds: readonly Kind[];
-  /** Thrown, when set, in place of `invalid_params` or `not_found` for an id naming no row of `kinds`. */
-  refusal?: Error;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -124,7 +124,6 @@ function notFound(home: Home, id: string): ResolverFrameError {
  *
  * @throws ProposalError `invalid_params` when `id` is not a UUID string
  * @throws ResolverFrameError `not_found` when no live row of `home` has it
- * @throws `home.refusal`, when set, in place of either
  */
 async function withProposal(
   home: Home,
@@ -133,10 +132,7 @@ async function withProposal(
 ): Promise<Row> {
   const id = args.params?.id;
   if (typeof id !== 'string' || !UUID.test(id)) {
-    throw (
-      home.refusal ??
-      new ProposalError('invalid_params', "'id' must be the proposal's UUID", { param: 'id' })
-    );
+    throw new ProposalError('invalid_params', "'id' must be the proposal's UUID", { param: 'id' });
   }
   const dataset = args.dataset ?? home.dataset();
   for (const kind of home.kinds) {
@@ -148,7 +144,7 @@ async function withProposal(
       return act(kind, row, { ...args, dataset });
     });
   }
-  throw home.refusal ?? notFound(home, id);
+  throw notFound(home, id);
 }
 
 /**
@@ -313,7 +309,7 @@ export function makeWithdrawProposalResolver(deps: DecideDeps): RegistryEntryRes
  * resolver checks the approve capability itself, where the change lands. For
  * a NamespaceProposal that is the control plane, as for proposing one, so
  * the check needs no row and runs before any lock; for a word it is the
- * word's namespace, checked once its row is read.
+ * word's namespace, read before any lock.
  *
  * @returns the `policy_denied` refusal when the caller does not hold it in `ns`, else undefined
  */
@@ -345,24 +341,33 @@ function controlDenial(
 }
 
 /**
- * Publishes the earned word `row` once the caller holds the approve
- * capability in its namespace and did not coin it. The row and its type's
- * action lock are held; once the caller's transaction commits the word joins
- * this engine's layer and peers are told.
+ * The coined word `args.params.id` names, read without a lock, or undefined
+ * when it is not a UUID or names no word. A word's namespace never changes
+ * once written, so the approve capability is checked against it before any
+ * lock is taken.
+ */
+async function wordOf(deps: ControlDecideDeps, args: ResolverArgs): Promise<Row | undefined> {
+  const id = args.params?.id;
+  if (typeof id !== 'string' || !UUID.test(id)) return undefined;
+  const dataset =
+    args.dataset ?? deps.registryStore.getBinding(deps.namespace.controlNamespace).dataset;
+  return (await dataset.read('ActionProposal', { id, includeDeleted: false })).rows[0];
+}
+
+/**
+ * Publishes the earned word `row`, held with its type's action lock, once the
+ * caller is not its coiner; the caller's approve capability in the word's
+ * namespace was checked before the locks. Once the caller's transaction
+ * commits the word joins this engine's layer and peers are told.
  *
- * @throws ResolverFrameError `policy_denied` when the caller does not hold it there
  * @throws ProposalError `self_approval`, `not_awaiting`, `pending_cap`
  */
 async function approveWord(
   deps: ControlDecideDeps,
   ctx: RequestContext,
   held: Held,
-  row: Row,
-  decision: Decision
+  row: Row
 ): Promise<Row> {
-  const ns = String(row.targetNamespace);
-  const denied = approveDenial(deps, ctx, held, ns, `approving a word in '${ns}'`);
-  if (denied !== undefined) throw denied;
   assertNotProposer(ctx, row);
   const layer = deps.layer();
   if (layer === undefined) {
@@ -371,6 +376,7 @@ async function approveWord(
       'approve_proposal runs once the plugin has started'
     );
   }
+  const decision = { ...decisionOf(ctx, undefined), decidedAt: deps.now() };
   const approved = await layer.approve(row.id, decision, held.dataset);
   await notifyAfterCommit(held, async () => {
     layer.apply(approved);
@@ -383,22 +389,28 @@ async function approveWord(
  * `_system_proposals/approve_proposal { id, reason? }`: on a NamespaceProposal
  * as `approve_proposal` in a namespace, the approve capability checked on the
  * control plane before any lock; approval installs the namespace gated from
- * birth. On an earned word it publishes the word. A caller without the
- * capability on the control plane can approve only a word, and is refused
- * for any other id as it would be before the lookup.
+ * birth. On an earned word, `{ id }` only, it publishes the word, the approve
+ * capability checked in the word's namespace before any lock.
  */
 export function makeControlApproveResolver(deps: ControlDecideDeps): RegistryEntryResolver {
   return async (ctx, args) => {
-    const denied = controlDenial(deps, ctx, args);
+    const word = await wordOf(deps, args);
+    const denied =
+      word === undefined
+        ? controlDenial(deps, ctx, args)
+        : approveDenial(deps, ctx, args, String(word.targetNamespace), 'approving a word');
+    if (denied !== undefined) throw denied;
     const reason = reasonOf(args);
-    const home =
-      denied === undefined
-        ? controlHome(deps)
-        : { ...controlHome(deps, ['ActionProposal']), refusal: denied };
-    return withProposal(home, args, async (kind, row, held) => {
-      if (kind === 'ActionProposal') {
-        return approveWord(deps, ctx, held, row, decisionOf(ctx, reason));
-      }
+    if (word !== undefined && reason !== undefined) {
+      throw new ProposalError(
+        'invalid_params',
+        "a coined word's approval takes no reason: its record keeps none",
+        { param: 'reason' }
+      );
+    }
+    const kinds: readonly Kind[] = word === undefined ? ['NamespaceProposal'] : ['ActionProposal'];
+    return withProposal(controlHome(deps, kinds), args, async (kind, row, held) => {
+      if (kind === 'ActionProposal') return approveWord(deps, ctx, held, row);
       assertAwaiting(kind, row);
       assertNotProposer(ctx, row);
       await assertNamespaceStillApplies(deps.namespace, held, row);

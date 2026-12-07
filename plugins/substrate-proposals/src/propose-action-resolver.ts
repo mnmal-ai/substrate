@@ -279,7 +279,8 @@ export function makeProposeActionResolver(
         }
 
         // The name's one pending or earned record: the proposer's own, or another
-        // proposer's lapsed word, which `nameState` reports as free and this define takes over.
+        // proposer's lapsed pending word, which `nameState` reports as free and this
+        // define takes over. An earned word never lapses.
         const own = rows.find((r) => isPrivate(r.status) && r.archived !== true);
         const mine = own?.proposedBy === proposer;
         const lapsed = own !== undefined && isLapsed(own, now);
@@ -309,6 +310,12 @@ export function makeProposeActionResolver(
             (!mine && !isLapsed(held, now))
           ) {
             throw taken('was promoted or closed while this define ran, and stays as it is');
+          }
+          // Frozen until decided, so approval publishes the definition and coiner it earned with.
+          if (held.status === 'earned' && (!mine || held.declJson !== declJson)) {
+            throw taken(
+              'has earned promotion and awaits approval; it is approved or vetoed as it stands'
+            );
           }
         }
 
@@ -343,9 +350,8 @@ export function makeProposeActionResolver(
                 ctx,
                 txArgs,
                 'updateActionProposal',
-                // A lapsed word defined again identically revives with its count and
-                // status; a different definition, or a takeover, starts counting again,
-                // so an earned word goes back to pending.
+                // A lapsed word defined again identically revives with its count;
+                // a different definition starts counting again.
                 mine && own.declJson === declJson
                   ? { id: own.id, proposedAt: now }
                   : {
@@ -353,7 +359,6 @@ export function makeProposeActionResolver(
                       declJson,
                       sketch: input.sketch,
                       proposedAt: now,
-                      status: 'pending',
                       uses: 0,
                       lastUseAt: null
                     },
