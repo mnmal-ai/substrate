@@ -71,7 +71,10 @@ function typeSkipped(row: Row): ProposalError {
  *   string, as `JSON.parse` would read an array as its joined elements
  * @throws SyntaxError when it is not JSON
  */
-function storedSpec(row: Row, param: 'fieldsJson' | 'fieldSpecJson' | 'actionsJson'): unknown {
+export function storedSpec(
+  row: Row,
+  param: 'fieldsJson' | 'fieldSpecJson' | 'actionsJson'
+): unknown {
   const json = row[param];
   if (typeof json !== 'string') {
     throw new ProposalError('invalid_field_spec', `stored '${param}' is not a string`, { param });

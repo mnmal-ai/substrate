@@ -22,7 +22,11 @@ import {
 import { writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
-import type { ProposeFieldResolverDeps } from './propose-field-resolver.js';
+import {
+  applyFieldRow,
+  assertFieldStillApplies,
+  type ProposeFieldResolverDeps
+} from './propose-field-resolver.js';
 import {
   applyTypeRow,
   assertTypeStillApplies,
@@ -145,7 +149,8 @@ async function closeRow(
 /**
  * `approve_proposal { id, reason? }`: refuses a row that is not awaiting, and
  * a caller whose key proposed it, whatever that key holds; re-runs the checks
- * that are about the world; then applies the row, stamping the decision.
+ * that are about the world; then applies the row, stamping the decision. A
+ * field's value-map rewrite runs here, in the approver's transaction.
  */
 export function makeApproveProposalResolver(deps: DecideDeps): RegistryEntryResolver {
   return async (ctx, args) => {
@@ -161,17 +166,12 @@ export function makeApproveProposalResolver(deps: DecideDeps): RegistryEntryReso
           }
         );
       }
-      if (kind !== 'TypeProposal') {
-        throw new ProposalError(
-          'not_awaiting',
-          `${kind} ${String(row.id)} is not approvable here`,
-          {
-            id: row.id
-          }
-        );
+      if (kind === 'TypeProposal') {
+        assertTypeStillApplies(deps.type, row);
+        return applyTypeRow(deps.type, ctx, held, row, decisionOf(ctx, reason));
       }
-      assertTypeStillApplies(deps.type, row);
-      return applyTypeRow(deps.type, ctx, held, row, decisionOf(ctx, reason));
+      assertFieldStillApplies(deps.field, row);
+      return applyFieldRow(deps.field, ctx, held, row, decisionOf(ctx, reason));
     });
   };
 }
