@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { Engine, loadPlugins, MemoryEdgesStore } from '@mnmal-ai/substrate-core';
 import { MemoryDataset, MemoryDatasetRegistry } from '@mnmal-ai/substrate-dataset-memory';
 import type { RequestContext, Row } from '@mnmal-ai/substrate-types';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ProposalsPluginConfig, PubSub } from '../src/config.js';
 import { createProposalsPlugin } from '../src/index.js';
 import { CLUSTER_DROP_CHANNEL } from '../src/multi-instance.js';
@@ -234,11 +234,12 @@ class Loopback implements PubSub {
   }
 }
 
-/** One engine on the shared `datasets`, told of its peers through `pubsub`. */
+/** One engine on the shared `datasets`, told of its peers through `pubsub`; its metrics go to `metric`. */
 async function instance(
   datasets: MemoryDatasetRegistry,
   pubsub: PubSub,
-  config: Partial<ProposalsPluginConfig>
+  config: Partial<ProposalsPluginConfig>,
+  metric?: (name: string, payload?: unknown) => void
 ): Promise<Engine> {
   const plugin = createProposalsPlugin({
     ownedNamespaces: ['app'],
@@ -250,7 +251,8 @@ async function instance(
   const loaded = await loadPlugins({
     plugins: [plugin],
     datasetFor: (ns) => datasets.get(ns),
-    edges
+    edges,
+    ...(metric !== undefined && { metric })
   });
   const engine = new Engine({ namespaces: loaded.namespaces, datasets, edges });
   await loaded.runOnStart(engine);
@@ -826,6 +828,23 @@ describe('a gated namespace stays gated whatever the switch says', () => {
     expect((await proposeType(await reboot(NEW), 'lab', 'Other')).status).toBe('awaiting');
   });
 
+  it('a stranded record resumed beside a gated one installs the namespace gated', async () => {
+    const { engine, control } = await boot({});
+    // Step 2 reads one row for the name; the stranded one comes first in id and insertion order.
+    await control.write('NamespaceProposal', [
+      nsRow({
+        id: '00000000-0000-4000-8000-000000000001',
+        applied: false,
+        appliedAt: null,
+        status: undefined
+      }),
+      nsRow({ id: 'ffffffff-ffff-4fff-bfff-ffffffffffff', gated: true, proposedBy: 'one' })
+    ]);
+    const resumed = await proposeNs(engine);
+    expect(resumed).toMatchObject({ proposedBy: 'agent', applied: true, gated: true });
+    expect((await proposeType(engine, 'lab', 'Sample')).status).toBe('awaiting');
+  });
+
   it("with the switch off, a namespace never gated keeps today's behaviour: its record can be deleted and proposed again", async () => {
     const { engine, control } = await boot({});
     const row = await proposeNs(engine);
@@ -899,6 +918,44 @@ describe('peers and the cluster channels', () => {
     for (const engine of [a, b]) expect(engine.namespaceState('lab')).toBe('live');
     expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
     expect((await proposeType(a, 'lab', 'Other')).status).toBe('awaiting');
+  });
+
+  it('a host that cannot read the control plane installs nothing; its next boot installs the namespace gated', async () => {
+    const datasets = new MemoryDatasetRegistry();
+    for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
+    const pubsub = new Loopback();
+    const metrics: Array<{ name: string; payload?: unknown }> = [];
+    const b = await instance(datasets, pubsub, {}, (name, payload) =>
+      metrics.push({ name, payload })
+    );
+    const control = datasets.get(CP) as MemoryDataset;
+    await control.write('NamespaceProposal', [nsRow({ gated: true })]);
+    vi.spyOn(control, 'read').mockRejectedValueOnce(new Error('control plane unreachable'));
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    expect(b.namespaceState('lab')).toBe('absent');
+    expect(metrics.filter((m) => m.name.includes('cluster_'))).toEqual([
+      {
+        name: '_system_proposals.cluster_skip_invalid',
+        payload: { ns: 'lab', error: 'control plane unreachable' }
+      }
+    ]);
+    const restarted = await instance(datasets, new Loopback(), {});
+    expect((await proposeType(restarted, 'lab', 'Sample')).status).toBe('awaiting');
+  });
+
+  it('a peer holding a namespace ungated gates it when a later message finds a gated row', async () => {
+    const datasets = new MemoryDatasetRegistry();
+    for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
+    const pubsub = new Loopback();
+    const a = await instance(datasets, pubsub, NEW);
+    const b = await instance(datasets, pubsub, {});
+    // No row: B, not gating new namespaces, installs it ungated; A installs nothing.
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    expect([a.namespaceState('lab'), b.namespaceState('lab')]).toEqual(['absent', 'live']);
+    const row = await waiting(a);
+    await decided(a, 'approve', APPROVER, { id: row.id });
+    expect((await proposeType(a, 'lab', 'Sample')).status).toBe('awaiting');
+    expect((await proposeType(b, 'lab', 'Other')).status).toBe('awaiting');
   });
 
   it('a drop message is ignored only while a live row stands behind the namespace', async () => {

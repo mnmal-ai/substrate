@@ -784,8 +784,9 @@ export function gateNamespaceProposalLiveness(
         }
         return resolver(ctx, { ...args, params: { ...args.params, id: row.id } });
       };
-      // A rename onto a name takes that name's proposal lock before the row's, as
-      // propose_namespace does, so its check for another proposal sees theirs.
+      // A rename onto a name takes that name's proposal lock, so its check for
+      // another proposal sees theirs. The control plane's direct-write gate,
+      // outside this one, has already locked the row.
       const onto = params.ns;
       return typeof onto === 'string' && !holds(onto) && dataset !== undefined
         ? withProposalLock(dataset, proposalLockKey('namespace', ctx.namespace, onto), checked)

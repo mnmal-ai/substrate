@@ -61,7 +61,11 @@ import { isProposableNamespace } from './control-plane.js';
 import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import { BLOCKS_NAME, LIVE_NAMESPACE } from './gate.js';
-import { type InstallHotAddedNamespaceArgs, installHotAddedNamespace } from './multi-instance.js';
+import {
+  hasGatedRow,
+  type InstallHotAddedNamespaceArgs,
+  installHotAddedNamespace
+} from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { Decision } from './propose-type-resolver.js';
 import type { RegistryStore } from './registry-store.js';
@@ -334,9 +338,9 @@ export async function assertNamespaceStillApplies(
  * transaction commits, and returns the row as stored. Given a `decision` (an
  * approval), it stamps the decision and stores `gated: true`: a namespace
  * approved is gated from birth, on its row and on its binding. It stores
- * `gated: true` too when it adopts a binding that is already gated, so the
- * row replayed at the next boot keeps it gated. The caller holds the
- * namespace's proposal lock.
+ * `gated: true` too when it adopts a binding that is already gated, or when
+ * any row for the name is gated, so the row replayed at the next boot keeps
+ * it gated. The caller holds the namespace's proposal lock.
  *
  * @throws ProposalError `dataset_not_provisioned` or `engine_not_wired`
  */
@@ -351,7 +355,8 @@ export async function applyNamespaceRow(
   const { dataset, engine } = installTarget(deps, ns);
   const gated =
     decision !== undefined ||
-    (deps.registryStore.has(ns) && deps.registryStore.getBinding(ns).gated === true);
+    (deps.registryStore.has(ns) && deps.registryStore.getBinding(ns).gated === true) ||
+    (await hasGatedRow(args.dataset, ns));
 
   // Steps 5+6 — append to engine + install TypeProposal/FieldProposal on
   // the new ns + stash the binding. Shared with the cluster listener and

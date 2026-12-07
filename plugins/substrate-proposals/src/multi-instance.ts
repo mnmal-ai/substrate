@@ -534,16 +534,34 @@ export interface SetupClusterListenerArgs {
  *
  * The message is checked against the control plane. A host with
  * `gateNewNamespaces` installs the ns only when a live NamespaceProposal row
- * stands behind it (else `_system_proposals.cluster_skip_not_live`), and
- * skips it under `_system_proposals.cluster_skip_invalid` when the control
- * plane cannot be read. Any other host installs it whatever the rows say.
- * Either installs it gated when any row for it, an archived one included, is
- * gated; a host not gating new namespaces that cannot read the control plane
- * installs it ungated and emits `_system_proposals.cluster_gated_unread`.
+ * stands behind it (else `_system_proposals.cluster_skip_not_live`); any other
+ * host installs it whatever the rows say. Either installs it gated when any
+ * row for it, an archived one included, is gated. When the control plane
+ * cannot be read, nothing is installed (`_system_proposals.cluster_skip_invalid`)
+ * and the next boot's reconcile picks the ns up.
+ *
+ * A message for a hot-added ns already installed ungated sets its binding
+ * gated when a row for it is gated; nothing here un-gates a binding.
  */
 export async function setupClusterNamespaceListener(args: SetupClusterListenerArgs): Promise<void> {
+  const control = (): Dataset => args.registryStore.getBinding(args.controlNamespace).dataset;
+  const skip = (ns: string, err: unknown): void =>
+    args.metric?.('_system_proposals.cluster_skip_invalid', {
+      ns,
+      error: err instanceof Error ? err.message : String(err)
+    });
   await args.pubsub.listen(CLUSTER_CHANNEL, async (ns) => {
-    if (args.registryStore.has(ns)) return;
+    if (args.registryStore.has(ns)) {
+      const held = args.registryStore.getBinding(ns);
+      if (held.hotAdded === true && held.gated !== true) {
+        try {
+          if (await hasGatedRow(control(), ns)) held.gated = true;
+        } catch (err) {
+          skip(ns, err);
+        }
+      }
+      return;
+    }
     const dataset = args.datasetFor(ns);
     if (dataset === undefined) {
       // Peer added a ns this host can't see locally — host misconfiguration.
@@ -551,32 +569,21 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
       args.metric?.('_system_proposals.cluster_skip_no_dataset', { ns });
       return;
     }
-    const gating = args.registryStore.gate.gateNewNamespaces;
-    let gated = false;
     try {
-      const control = args.registryStore.getBinding(args.controlNamespace).dataset;
-      const named = { ns: { eq: ns } };
-      if (gating && !(await holdsRow(control, { AND: [named, LIVE_NAMESPACE] }))) {
+      if (
+        args.registryStore.gate.gateNewNamespaces &&
+        !(await holdsRow(control(), { AND: [{ ns: { eq: ns } }, LIVE_NAMESPACE] }))
+      ) {
         args.metric?.('_system_proposals.cluster_skip_not_live', { ns });
         return;
       }
-      gated = await holdsRow(control, { AND: [named, GATED] });
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      if (gating) {
-        args.metric?.('_system_proposals.cluster_skip_invalid', { ns, error });
-        return;
-      }
-      args.metric?.('_system_proposals.cluster_gated_unread', { ns, error });
-    }
-    try {
       installHotAddedNamespace({
         ns,
         dataset,
         registryStore: args.registryStore,
         engine: args.engine,
         edges: args.edges,
-        gated,
+        gated: await hasGatedRow(control(), ns),
         ...(args.proposeCapability !== undefined && { proposeCapability: args.proposeCapability }),
         ...(args.indexCapability !== undefined && { indexCapability: args.indexCapability }),
         ...(args.dropCapability !== undefined && { dropCapability: args.dropCapability }),
@@ -585,19 +592,19 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
         })
       });
     } catch (err) {
-      args.metric?.('_system_proposals.cluster_skip_invalid', {
-        ns,
-        error: err instanceof Error ? err.message : String(err)
-      });
+      skip(ns, err);
     }
   });
 }
 
 /**
- * NamespaceProposal rows of a gated namespace. A name any of whose rows is
- * gated is gated, whichever row is live and whatever order rows are read in.
+ * Whether any NamespaceProposal row for `ns` in `control`, an archived one
+ * included, is gated. A name with one is gated, whichever row is live and
+ * whatever order rows are read in.
  */
-const GATED: WhereClause = { gated: { eq: true } };
+export function hasGatedRow(control: Dataset, ns: string): Promise<boolean> {
+  return holdsRow(control, { AND: [{ ns: { eq: ns } }, { gated: { eq: true } }] });
+}
 
 /** Whether `control` holds a NamespaceProposal row matching `where`. */
 async function holdsRow(control: Dataset, where: WhereClause): Promise<boolean> {
@@ -668,7 +675,7 @@ export async function reconcileClusterNamespaces(args: ReconcileClusterArgs): Pr
         registryStore: args.registryStore,
         engine: args.engine,
         edges: args.edges,
-        gated: await holdsRow(controlBinding.dataset, { AND: [{ ns: { eq: ns } }, GATED] }),
+        gated: await hasGatedRow(controlBinding.dataset, ns),
         ...(args.proposeCapability !== undefined && { proposeCapability: args.proposeCapability }),
         ...(args.indexCapability !== undefined && { indexCapability: args.indexCapability }),
         ...(args.dropCapability !== undefined && { dropCapability: args.dropCapability }),
