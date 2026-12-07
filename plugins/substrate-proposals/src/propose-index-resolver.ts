@@ -324,10 +324,10 @@ async function proposeIndex(
 }
 
 /**
- * The applied, live TypeProposal row of `type` as read now, or undefined (a
- * code-defined type, the proposal record types included whatever row names
- * them). A copy: memory hands back its stored row, which a later write
- * changes in place.
+ * The applied, live TypeProposal row of `type` as read now, or undefined when
+ * there is none (a code-defined type has none) or `type` is a proposal record
+ * type, whatever rows name it. A copy: memory hands back its stored row, which
+ * a later write changes in place.
  */
 async function proposalOf(binding: NamespaceBinding, type: string): Promise<Row | undefined> {
   if ((PROPOSAL_TYPE_NAMES as readonly string[]).includes(type)) return undefined;
