@@ -32,6 +32,7 @@ import {
   DEFAULT_DROP_CAPABILITY,
   DEFAULT_PROPOSE_CAPABILITY,
   gateNamespaceProposalLiveness,
+  guardDecisionFields,
   makeProposePolicy,
   proposeToWrite,
   stampProposedBy,
@@ -70,7 +71,14 @@ export function defineControlPlaneTypes(
         applied: field.boolean(),
         appliedAt: field.date({ nullable: true }),
         supersededByCode: field.boolean(),
-        archived: field.boolean()
+        archived: field.boolean(),
+        /** Server-set: where the proposal stands; null on a row written before the approval gate. */
+        status: field.enum(['awaiting', 'applied', 'rejected', 'withdrawn'], { nullable: true }),
+        decidedBy: field.string({ nullable: true }),
+        decidedAt: field.date({ nullable: true }),
+        decisionReason: field.string({ indexed: false, nullable: true }),
+        /** Server-set: whether the namespace was proposed under the approval gate. */
+        gated: field.boolean({ nullable: true })
       }
     },
     // A coined action word (`propose_action`); the action layer is built from these rows.
@@ -100,6 +108,7 @@ export function defineControlPlaneTypes(
       gateNamespaceProposalLiveness(ctx.registry, registryStore, dropCapability);
       gateActionProposalWrites(ctx.registry, dropCapability, actionArchived);
       stampProposedBy(ctx.registry, CONTROL_TYPE_NAMES);
+      guardDecisionFields(ctx.registry, ['NamespaceProposal']);
     }
   };
 }

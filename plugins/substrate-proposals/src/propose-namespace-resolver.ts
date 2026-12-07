@@ -250,7 +250,7 @@ async function proposeNamespaceLocked(
     ctx,
     args,
     'updateNamespaceProposal',
-    { id: proposalId, applied: true, appliedAt: now },
+    { id: proposalId, applied: true, appliedAt: now, status: 'applied' },
     false,
     true
   );
@@ -267,7 +267,7 @@ async function proposeNamespaceLocked(
   if (!rawRow) {
     throw new Error(`NamespaceProposal row ${proposalId} not found after apply`);
   }
-  return { ...rawRow, applied: true, appliedAt: now };
+  return { ...rawRow, applied: true, appliedAt: now, status: 'applied' };
 }
 
 /**

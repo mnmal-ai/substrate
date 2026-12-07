@@ -308,7 +308,7 @@ async function proposeFieldLocked(
       ctx,
       args,
       'updateFieldProposal',
-      { id: newId, applied: true, appliedAt: now, resultingSchemaVersion },
+      { id: newId, applied: true, appliedAt: now, resultingSchemaVersion, status: 'applied' },
       false,
       true
     );
@@ -322,7 +322,13 @@ async function proposeFieldLocked(
   if (engine !== undefined) {
     appliedRow = rawRow;
   } else {
-    appliedRow = { ...rawRow, applied: true, appliedAt: now, resultingSchemaVersion };
+    appliedRow = {
+      ...rawRow,
+      applied: true,
+      appliedAt: now,
+      resultingSchemaVersion,
+      status: 'applied'
+    };
     await args.dataset.write('FieldProposal', [appliedRow]);
   }
 

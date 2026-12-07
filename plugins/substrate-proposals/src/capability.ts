@@ -182,6 +182,65 @@ export function stampProposedBy(registry: Registry, types: readonly string[]): v
   }
 }
 
+/** Fields the server sets on a proposal record; no client write names them. */
+export const DECISION_FIELDS = [
+  'status',
+  'decidedBy',
+  'decidedAt',
+  'decisionReason',
+  'gated'
+] as const;
+
+/**
+ * A create or update of each of `types` that names a decision field is refused
+ * `client_supplied_server_field`, single or in a mutate array, unless the write
+ * carries TRUSTED_WRITE.
+ */
+export function guardDecisionFields(registry: Registry, types: readonly string[]): void {
+  const check = (args: ResolverArgs): void => {
+    if ((args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true) return;
+    const params = args.params ?? {};
+    for (const field of DECISION_FIELDS) {
+      if (params[field] === undefined) continue;
+      throw new ResolverFrameError(
+        CLIENT_SUPPLIED_SERVER_FIELD,
+        `Cannot supply server-controlled field '${field}'`,
+        { field }
+      );
+    }
+  };
+  for (const type of types) {
+    for (const key of [`create${type}`, `update${type}`]) {
+      const entry = registry.get(key);
+      if (entry === undefined) continue;
+      const { resolver, batch } = entry;
+      registry.replace(key, {
+        ...entry,
+        resolver: (ctx, args) => {
+          check(args);
+          return resolver(ctx, args);
+        },
+        ...(batch === undefined
+          ? {}
+          : {
+              batch: (ctx, list) =>
+                batch(
+                  ctx,
+                  list.map((args, i) => {
+                    try {
+                      check(args);
+                      return args;
+                    } catch (err) {
+                      throw new BatchElementError(i, err);
+                    }
+                  })
+                )
+            })
+      });
+    }
+  }
+}
+
 /**
  * The refusal for a caller who cannot read `ns`, or undefined for one who
  * can: whether a namespace holds rows is told only to its readers.

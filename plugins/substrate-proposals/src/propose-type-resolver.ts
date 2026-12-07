@@ -360,7 +360,7 @@ async function proposeTypeLocked(
       ctx,
       args,
       'updateTypeProposal',
-      { id: newId, applied: true, appliedAt: now, resultingSchemaVersion },
+      { id: newId, applied: true, appliedAt: now, resultingSchemaVersion, status: 'applied' },
       false,
       true
     );
@@ -379,7 +379,13 @@ async function proposeTypeLocked(
     if (!rawRow) {
       throw new Error(`TypeProposal row ${newId} not found after write`);
     }
-    appliedRow = { ...rawRow, applied: true, appliedAt: now, resultingSchemaVersion };
+    appliedRow = {
+      ...rawRow,
+      applied: true,
+      appliedAt: now,
+      resultingSchemaVersion,
+      status: 'applied'
+    };
     await args.dataset.write('TypeProposal', [appliedRow]);
   }
 
