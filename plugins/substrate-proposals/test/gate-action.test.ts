@@ -418,6 +418,19 @@ describe('a word in a gated namespace', () => {
     await expectNotShared(engine);
   });
 
+  it('a withdrawal with no identity is refused before it takes any lock', async () => {
+    const { engine, control } = await boot();
+    expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
+    const before = await word(control);
+    const locks = vi.spyOn(control, 'withAdvisoryLock');
+    const anonymous = { ...PROPOSER, identity: null };
+    await expect(decide(engine, 'withdraw', anonymous, { id: before?.id })).rejects.toMatchObject({
+      code: 'unattributed_write'
+    });
+    expect(locks).not.toHaveBeenCalled();
+    expect(await word(control)).toEqual(before);
+  });
+
   it('the proposer cannot approve its own word', async () => {
     const { engine, control } = await boot();
     const record = await earned(engine, control, EVERY);

@@ -533,6 +533,8 @@ function coinDenial(ctx: RequestContext, ns: string): ResolverFrameError | undef
  */
 export function makeControlWithdrawResolver(deps: ControlDecideDeps): RegistryEntryResolver {
   return async (ctx, args) => {
+    // A request with no identity is refused before any lock, as propose_action refuses it.
+    resolveIdentity(ctx);
     const word = await wordOf(deps, args);
     if (word !== undefined) {
       const denied = coinDenial(ctx, String(word.targetNamespace));
