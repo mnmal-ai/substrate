@@ -1103,7 +1103,7 @@ describe('peers and the cluster channels', () => {
     expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
   });
 
-  it('a settling read that began before a newer failed read does not clear that read\'s mark', async () => {
+  it("a settling read that began before a newer failed read does not clear that read's mark", async () => {
     const datasets = new MemoryDatasetRegistry();
     for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
     const control = datasets.get(CP) as MemoryDataset;
