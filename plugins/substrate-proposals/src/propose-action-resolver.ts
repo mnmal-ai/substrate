@@ -217,7 +217,7 @@ function checkedDecl(raw: Record<string, unknown>, fields: Record<string, FieldD
  *
  * @throws ProposalError `unknown_type`, `action_taken` or `invalid_params`
  */
-export function checkWord(
+function checkWord(
   registryStore: RegistryStore,
   engine: EngineHandle,
   namespace: string,

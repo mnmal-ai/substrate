@@ -363,11 +363,11 @@ export function buildOnboardBody(
   };
 }
 
-/** The onboard section for the approval gate `gate` configures. */
 const BORN_GATED =
   'A namespace approved while new namespaces were gated stays gated, whatever the config ' +
   'says now, and gatedNamespaces does not list it.';
 
+/** The onboard section for the approval gate `gate` configures. */
 function approvalGateOf(gate: GateConfig): OnboardBody['approvalGate'] {
   const listed = gate.gatedNamespaces ?? [];
   const newNamespacesWait = gate.gateNewNamespaces ?? false;

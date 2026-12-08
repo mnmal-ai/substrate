@@ -1103,6 +1103,38 @@ describe('peers and the cluster channels', () => {
     expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
   });
 
+  it("a settling read that began before a newer failed read does not clear that read's mark", async () => {
+    const datasets = new MemoryDatasetRegistry();
+    for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
+    const control = datasets.get(CP) as MemoryDataset;
+    const pubsub = new Loopback();
+    const b = await instance(datasets, pubsub, {});
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    vi.spyOn(control, 'read').mockRejectedValueOnce(new Error('control plane unreachable'));
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    // The settling read answers from before the gated record, and is held open.
+    const read = control.read.bind(control);
+    let began = (): void => {};
+    let release = (): void => {};
+    const started = new Promise<void>((r) => (began = r));
+    const held = new Promise<void>((r) => (release = r));
+    vi.spyOn(control, 'read').mockImplementationOnce(async (...args) => {
+      const stale = await read(...args);
+      began();
+      await held;
+      return stale;
+    });
+    const proposal = proposeType(b, 'lab', 'Sample');
+    await started;
+    // A notice that reads cleanly settles the first failure meanwhile, so the next failure starts from a clear mark.
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    await control.write('NamespaceProposal', [nsRow({ gated: true })]);
+    vi.spyOn(control, 'read').mockRejectedValueOnce(new Error('control plane unreachable'));
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    release();
+    expect((await proposal).status).toBe('awaiting');
+  });
+
   it('while the gate still cannot be read, a proposal or a direct write is refused for retry and nothing is written', async () => {
     const { b, control, lab } = await unreadGate();
     const read = vi
