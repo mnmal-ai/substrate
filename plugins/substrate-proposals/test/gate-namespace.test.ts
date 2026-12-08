@@ -625,20 +625,30 @@ describe('writing NamespaceProposal rows directly under gateNewNamespaces', () =
     expect(engine.namespaceState('kept')).toBe('live');
     const row = await waiting(engine);
     const before = await all(control);
-    const allowed = { id: live, proposedReason: 'benign' };
+    // Archiving a live row is the only direct write allowed, and only to a key holding the drop
+    // capability; a propose-only key's archive is refused by the namespace's liveness gate.
+    const mayArchive = who !== PROPOSER;
+    const allowed = { id: live, archived: true };
     const refused = { id: row.id, applied: true };
     for (const list of [
       [allowed, refused],
       [refused, allowed]
     ]) {
       const env = await write(engine, who, 'updateNamespaceProposal', list);
-      expect({ list, code: env.errors?.[0]?.code }).toEqual({ list, code: 'gated_direct_write' });
+      const code = mayArchive || list[0] === refused ? 'gated_direct_write' : 'policy_denied';
+      expect({ list, code: env.errors?.[0]?.code }).toEqual({ list, code });
       expect(await all(control)).toEqual(before);
     }
     expect((await reboot()).namespaceState('lab')).toBe('absent');
     // Alone, the allowed element lands: the arrays were refused for their other element.
-    expect((await write(engine, who, 'updateNamespaceProposal', allowed)).errors).toBeUndefined();
-    expect((await stored(control, live))?.proposedReason).toBe('benign');
+    const alone = await write(engine, who, 'updateNamespaceProposal', allowed);
+    if (mayArchive) {
+      expect(alone.errors).toBeUndefined();
+      expect((await stored(control, live))?.archived).toBe(true);
+    } else {
+      expect(alone.errors?.[0]?.code).toBe('policy_denied');
+      expect(await all(control)).toEqual(before);
+    }
   });
 
   it.each(KEYS)('%s cannot write rows by filter', async (_n, who) => {
@@ -746,13 +756,14 @@ describe('a gated namespace stays gated whatever the switch says', () => {
     }
   );
 
-  it('its record still takes benign notes, and an admin archive retires the name for good', async () => {
+  it('its record takes no direct edit, and an admin archive retires the name for good', async () => {
     const { engine, control, reboot, row } = await approvedThenRebooted({});
-    const note = await write(engine, PROPOSER, 'updateNamespaceProposal', {
-      id: row.id,
-      proposedReason: 'clearer'
-    });
-    expect(note.errors).toBeUndefined();
+    for (const [, who] of KEYS) {
+      await refusedUpdates(engine, control, who, row.id, [
+        { proposedReason: 'clearer' },
+        { proposedAt: new Date('2026-01-01T00:00:00Z') }
+      ]);
+    }
     const archive = await write(engine, ADMIN, 'updateNamespaceProposal', {
       id: row.id,
       archived: true

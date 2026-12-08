@@ -122,7 +122,8 @@ export async function typeHasRowsHeld(dataset: Dataset, typeName: string): Promi
  * TypeProposal and FieldProposal fields boot replay never reads, and no write
  * of which changes stored data: an update that touches only these leaves the
  * replayed type or field as it was. Anything else, a field added later
- * included, is checked.
+ * included, is checked. A gated namespace lets no client change them either
+ * ({@link gateDirectWrites}).
  */
 export const BENIGN_PROPOSAL_FIELDS: ReadonlySet<string> = new Set([
   'id',
@@ -236,8 +237,9 @@ export interface HeldRecords {
 /**
  * In a gated namespace (`isGated(namespace)`, asked on each call), for every
  * caller: a direct create of each of `types` is refused, and an update is
- * allowed only when it archives the row and nothing else, or touches only
- * benign fields of a row whose status is 'applied' or null. Archiving or
+ * allowed only when it archives the row and nothing else; the fields an
+ * ungated namespace lets a client change ({@link BENIGN_PROPOSAL_FIELDS}) are
+ * refused too, so the record keeps who proposed, when and why. Archiving or
  * deleting a row with any other status (awaiting, rejected, withdrawn) needs
  * `dropCapability` in the namespace. Everything else is refused
  * 'gated_direct_write'. A write let through goes on to the gates this one
@@ -301,10 +303,10 @@ export function gateDirectWrites(
               `removing a proposal whose status is '${String(row.status)}' needs '${dropCapability}'; its proposer withdraws an awaiting one with withdraw_proposal`
             );
           }
-        } else if (!liveStatus(row) || !changes.every((k) => BENIGN_PROPOSAL_FIELDS.has(k))) {
+        } else {
           throw refuse(
             opening,
-            `a direct update may only archive a proposal, or change ${[...BENIGN_PROPOSAL_FIELDS].filter((k) => k !== 'id').join(', ')} of an applied one; approve_proposal is the only way a proposal becomes live`
+            'a direct update may only archive a proposal, so its record keeps who proposed it, when and why; approve_proposal is the only way a proposal becomes live'
           );
         }
         return resolver(ctx, { ...args, params: { ...args.params, id: row.id } });

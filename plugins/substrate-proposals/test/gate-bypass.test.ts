@@ -397,32 +397,49 @@ describe('updating a proposal record directly in a gated namespace', () => {
     expect(restarted.schemaFor('app').types.Renamed).toBeUndefined();
   });
 
+  it.each(KEYS)(
+    '%s cannot change when or why an applied row was proposed, or its schema version',
+    async (_n, who) => {
+      const { engine, app } = await boot();
+      const type = await proposeType(engine);
+      const field = await proposeField(engine);
+      for (const row of [type, field]) {
+        expect((await decide(engine, 'approve', APPROVER, { id: row.id })).errors).toBeUndefined();
+      }
+      const notes = [
+        { proposedReason: 'x' },
+        { proposedAt: new Date('2026-01-01T00:00:00Z') },
+        { resultingSchemaVersion: 'v9' }
+      ];
+      await refusedUpdates(engine, app, who, 'TypeProposal', type.id, notes);
+      await refusedUpdates(engine, app, who, 'FieldProposal', field.id, notes);
+      await refusedUpdates(engine, app, who, 'TypeProposal', TASK, notes);
+    }
+  );
+
   it.each(KEYS)('%s cannot do any of it through a mutate array', async (_n, who) => {
+    const empty = randomUUID();
     const live = randomUUID();
     const { engine, app, reboot } = await boot(GATED, async (ds) => {
-      await ds.write('FieldProposal', [fieldRow({ id: live, fieldName: 'seeded' })]);
+      await ds.write('TypeProposal', [typeRow({ id: empty, typeName: 'Empty' })]);
+      await ds.write('FieldProposal', [
+        fieldRow({ id: live, targetType: 'Empty', fieldName: 'seeded' })
+      ]);
     });
     const type = await proposeType(engine);
     const field = await proposeField(engine);
     const snapshot = async () => ({
-      task: await stored(app, 'TypeProposal', TASK),
+      empty: await stored(app, 'TypeProposal', empty),
       type: await stored(app, 'TypeProposal', type.id),
       live: await stored(app, 'FieldProposal', live),
       field: await stored(app, 'FieldProposal', field.id)
     });
     const before = await snapshot();
-    // One element the gate allows (a benign update of a live row) beside one it refuses, both orders.
+    // One element the gate allows (archiving a live row of a type with no stored rows) beside
+    // one it refuses, both orders.
     const pairs = [
-      [
-        'updateTypeProposal',
-        { id: TASK, proposedReason: 'benign' },
-        { id: type.id, applied: true }
-      ],
-      [
-        'updateFieldProposal',
-        { id: live, proposedReason: 'benign' },
-        { id: field.id, applied: true }
-      ]
+      ['updateTypeProposal', { id: empty, archived: true }, { id: type.id, applied: true }],
+      ['updateFieldProposal', { id: live, archived: true }, { id: field.id, applied: true }]
     ] as const;
     for (const [key, allowed, refused] of pairs) {
       for (const list of [
@@ -457,8 +474,8 @@ describe('updating a proposal record directly in a gated namespace', () => {
     for (const [key, allowed] of pairs) {
       expect((await write(engine, who, key, allowed)).errors).toBeUndefined();
     }
-    expect((await stored(app, 'TypeProposal', TASK))?.proposedReason).toBe('benign');
-    expect((await stored(app, 'FieldProposal', live))?.proposedReason).toBe('benign');
+    expect((await stored(app, 'TypeProposal', empty))?.archived).toBe(true);
+    expect((await stored(app, 'FieldProposal', live))?.archived).toBe(true);
   });
 
   it.each(KEYS)('%s cannot write proposal records by filter', async (_n, who) => {
@@ -552,16 +569,10 @@ describe('archiving and deleting proposal records in a gated namespace', () => {
     );
   });
 
-  it('a propose-only key may still archive a live row with no stored rows, and touch benign fields of a live row', async () => {
+  it('a propose-only key may still archive a live row with no stored rows', async () => {
     const { engine, app } = await boot();
     const row = await proposeType(engine);
     expect((await decide(engine, 'approve', APPROVER, { id: row.id })).errors).toBeUndefined();
-    const benign = await write(engine, PROPOSER, 'updateTypeProposal', {
-      id: TASK,
-      proposedReason: 'clearer'
-    });
-    expect(benign.errors).toBeUndefined();
-    expect((await stored(app, 'TypeProposal', TASK))?.proposedReason).toBe('clearer');
     const archive = await write(engine, PROPOSER, 'updateTypeProposal', {
       id: row.id,
       archived: true
@@ -597,6 +608,23 @@ describe('the same writes in an ungated namespace', () => {
     expect(array.errors).toBeUndefined();
     expect((await stored(app, 'TypeProposal', TASK))?.proposedReason).toBe('b');
     expect(fieldsOf(await reboot(), 'Smuggled')?.u).toBeDefined();
+  });
+
+  it("a key that can propose may still change an applied row's note, time and schema version", async () => {
+    const { engine, app } = await boot({});
+    const at = new Date('2026-01-01T00:00:00Z');
+    const env = await write(engine, PROPOSER, 'updateTypeProposal', {
+      id: TASK,
+      proposedReason: 'clearer',
+      proposedAt: at,
+      resultingSchemaVersion: 'v9'
+    });
+    expect(env.errors).toBeUndefined();
+    expect(await stored(app, 'TypeProposal', TASK)).toMatchObject({
+      proposedReason: 'clearer',
+      proposedAt: at,
+      resultingSchemaVersion: 'v9'
+    });
   });
 });
 
@@ -634,7 +662,7 @@ function storeAdminBackfill(engine: Engine, app: MemoryDataset) {
 }
 
 describe('the store-admin backfill route', () => {
-  it('writes only proposal fields the direct-write gate holds benign', () => {
+  it('writes only proposal fields boot replay never reads', () => {
     expect([...PROPOSAL_NOTE_FIELDS].filter((f) => !BENIGN_PROPOSAL_FIELDS.has(f))).toEqual([]);
   });
 
