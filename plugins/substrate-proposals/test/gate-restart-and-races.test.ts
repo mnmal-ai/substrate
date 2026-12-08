@@ -852,6 +852,48 @@ describe.skipIf(!POSTGRES_URL)('the gate on Postgres', () => {
   });
 
   it.each([
+    ['the stranded record', true],
+    ['the gated record', false]
+  ])(
+    'of a stranded and a gated record for one name, the older decides whatever the ids: %s',
+    async (_n, strandedOlder) => {
+      const [lab] = PG_LABS as [string];
+      const engine = await pgBoot({});
+      // Written one after the other, the older with the higher id.
+      const [older, newer] = [
+        'ffffffff-ffff-4fff-bfff-ffffffffffff',
+        '00000000-0000-4000-8000-000000000001'
+      ];
+      const stranded = nsRow(lab, {
+        id: strandedOlder ? older : newer,
+        applied: false,
+        appliedAt: null,
+        status: undefined
+      });
+      const gated = nsRow(lab, {
+        id: strandedOlder ? newer : older,
+        gated: true,
+        proposedBy: 'one'
+      });
+      for (const row of strandedOlder ? [stranded, gated] : [gated, stranded]) {
+        await ds(CP).write('NamespaceProposal', [row]);
+      }
+      const env = await call(engine, PROPOSER, `${CP}/propose_namespace`, {
+        ns: lab,
+        proposedReason: 'r'
+      });
+      if (strandedOlder) {
+        expect(env.errors).toBeUndefined();
+        expect((await stored(CP, 'NamespaceProposal', stranded.id))?.gated).toBe(true);
+        expect((await proposeType(engine, lab, 'Sample')).status).toBe('awaiting');
+      } else {
+        expect(env.errors?.[0]?.code).toBe('namespace_already_proposed');
+        expect(engine.namespaceState(lab)).toBe('absent');
+      }
+    }
+  );
+
+  it.each([
     ['the gated row first', true],
     ['the gated row second', false]
   ])(

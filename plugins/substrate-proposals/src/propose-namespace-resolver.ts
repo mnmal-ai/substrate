@@ -136,9 +136,11 @@ async function proposeNamespaceLocked(
   // Step 2 — FPP check on the rows that hold the name (not archived, rejected
   // or withdrawn). An applied=false row with no status from the same signed
   // caller is a stranded earlier attempt (the lock rules out one still in
-  // flight), so it is resumed, not refused. An awaiting row never is.
+  // flight), so it is resumed, not refused. An awaiting row never is. Of
+  // several such rows the oldest decides, by the server-set createdAt.
   const existing = await args.dataset.read('NamespaceProposal', {
     where: { AND: [{ ns: { eq: ns } }, BLOCKS_NAME] },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     limit: 1
   });
   await assertNotRetired(args.dataset, ns);

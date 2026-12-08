@@ -832,6 +832,43 @@ describe('a gated namespace stays gated whatever the switch says', () => {
     expect((await proposeType(engine, 'lab', 'Sample')).status).toBe('awaiting');
   });
 
+  it.each([
+    ['the stranded record', true],
+    ['the gated record', false]
+  ])(
+    'of a stranded and a gated record for one name, the older decides whatever the ids: %s',
+    async (_n, strandedOlder) => {
+      const { engine, control } = await boot({});
+      // The older record has the higher id, so age and id order disagree.
+      const [older, newer] = [
+        'ffffffff-ffff-4fff-bfff-ffffffffffff',
+        '00000000-0000-4000-8000-000000000001'
+      ];
+      const stranded = nsRow({
+        id: strandedOlder ? older : newer,
+        applied: false,
+        appliedAt: null,
+        status: undefined
+      });
+      const gated = nsRow({ id: strandedOlder ? newer : older, gated: true, proposedBy: 'one' });
+      const [first, second] = strandedOlder ? [stranded, gated] : [gated, stranded];
+      await control.write('NamespaceProposal', [first], { now: T0 });
+      await control.write('NamespaceProposal', [second], { now: new Date(T0.getTime() + 1000) });
+      const env = await sendPropose(engine);
+      if (strandedOlder) {
+        expect(env.errors).toBeUndefined();
+        expect(env.data?.[`${CP}/propose_namespace`]).toMatchObject({
+          id: stranded.id,
+          applied: true,
+          gated: true
+        });
+      } else {
+        expect(env.errors?.[0]?.code).toBe('namespace_already_proposed');
+        expect(engine.namespaceState('lab')).toBe('absent');
+      }
+    }
+  );
+
   it("with the switch off, a namespace never gated keeps today's behaviour: its record can be deleted and proposed again", async () => {
     const { engine, control } = await boot({});
     const row = await proposeNs(engine);
