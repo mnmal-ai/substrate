@@ -35,11 +35,12 @@ export interface NamespaceBinding {
   /** True when approving a proposal for this namespace is required before it applies. */
   gated?: boolean;
   /**
-   * Non-zero when the cluster listener could not read whether this namespace
-   * is gated, raised on every failed read; {@link RegistryStore.isGatedNow}
-   * reads it again before answering.
+   * Set when the cluster listener could not read whether this namespace is
+   * gated, to a fresh object on every failed read so one failure is never
+   * mistaken for another; {@link RegistryStore.isGatedNow} reads it again
+   * before answering.
    */
-  gateUnread?: number;
+  gateUnread?: object | undefined;
   /** The propose_namespace attempt that may still undo this binding on rollback. */
   claim?: object;
 }
@@ -89,7 +90,7 @@ export class RegistryStore {
         );
       }
       if (gated) binding.gated = true;
-      if (binding.gateUnread === mark) binding.gateUnread = 0;
+      if (binding.gateUnread === mark) binding.gateUnread = undefined;
       mark = binding.gateUnread;
     }
     return this.gate.isGated(ns);

@@ -1126,6 +1126,8 @@ describe('peers and the cluster channels', () => {
     });
     const proposal = proposeType(b, 'lab', 'Sample');
     await started;
+    // A notice that reads cleanly settles the first failure meanwhile, so the next failure starts from a clear mark.
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
     await control.write('NamespaceProposal', [nsRow({ gated: true })]);
     vi.spyOn(control, 'read').mockRejectedValueOnce(new Error('control plane unreachable'));
     await pubsub.notify(CLUSTER_CHANNEL, 'lab');

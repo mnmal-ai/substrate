@@ -567,12 +567,12 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
         try {
           if (await hasGatedRow(control(), ns)) held.gated = true;
           // Only this read's own mark: a newer failed read keeps the gate unread.
-          if (held.gateUnread === mark) held.gateUnread = 0;
+          if (held.gateUnread === mark) held.gateUnread = undefined;
         } catch (err) {
           // Fail closed where a gate is configured: gated until restart, or for good once an
           // adoption here stores it on the row. Elsewhere the next call that asks settles it.
           if (args.registryStore.gate.configured) held.gated = true;
-          else held.gateUnread = (held.gateUnread ?? 0) + 1;
+          else held.gateUnread = {};
           skip(ns, err);
         }
       }
