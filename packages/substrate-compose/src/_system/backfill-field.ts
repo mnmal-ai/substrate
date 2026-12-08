@@ -52,6 +52,26 @@ export const PROPOSAL_RECORD_TYPES: ReadonlySet<string> = new Set([
   'NamespaceProposal',
   'ActionProposal'
 ]);
+/**
+ * The free-text fields of a proposal record that the store-admin routes may
+ * write. The proposals plugin owns these records and everything else on them
+ * (what is proposed, by whom and when, whether boot replays it, who decided
+ * it), so the routes refuse every other field, including any added later.
+ */
+export const PROPOSAL_NOTE_FIELDS: ReadonlySet<string> = new Set(['proposedReason']);
+
+/** The refusal for a route asked to write a proposal record field it may not, or undefined. */
+export function gateFieldRefusal(
+  type: string,
+  field: string,
+  route: string
+): SubstrateResponse | undefined {
+  if (!PROPOSAL_RECORD_TYPES.has(type) || PROPOSAL_NOTE_FIELDS.has(field)) return undefined;
+  return jsonResponse(403, {
+    code: 'forbidden_field',
+    message: `${type}.${field} cannot be ${route}: only the proposals plugin writes a proposal record's fields, and these routes write only ${[...PROPOSAL_NOTE_FIELDS].join(', ')}`
+  });
+}
 
 const badRequest = (code: string, message: string, extra: object = {}): SubstrateResponse =>
   jsonResponse(400, { code, message, ...extra });
@@ -91,6 +111,8 @@ export function backfillFieldRoute(deps: BackfillFieldRouteDeps): HttpHandler {
         message: '_system cannot be backfilled'
       });
     }
+    const gateField = gateFieldRefusal(type, field, 'backfilled');
+    if (gateField !== undefined) return gateField;
     // Boot replays these records into the schema, so editing them needs admin everywhere.
     if (PROPOSAL_RECORD_TYPES.has(type) && deps.storeAdmin?.(req) !== true) {
       return jsonResponse(403, { code: 'forbidden', required: '*:admin' });

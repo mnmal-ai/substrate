@@ -31,6 +31,7 @@ import {
 import {
   ACTIONS_CHANNEL,
   isLapsed,
+  isPrivate,
   LAPSE_MS,
   MAX_PENDING_PER_PROPOSER,
   PLUGIN_ACTOR,
@@ -207,6 +208,61 @@ function checkedDecl(raw: Record<string, unknown>, fields: Record<string, FieldD
   return { kind: 'update', ...(typeof past === 'string' ? { past } : {}), params, set };
 }
 
+/**
+ * The checks a word `name` declared by `rawDecl` on `namespace/type` passes
+ * when it is coined, against the type as it is now: a type a word may go on,
+ * a name the type does not declare, and a declaration that fits its fields.
+ * Returns the declaration rebuilt from its checked parts.
+ *
+ * @throws ProposalError `unknown_type`, `action_taken` or `invalid_params`
+ */
+export function checkWord(
+  registryStore: RegistryStore,
+  engine: EngineHandle,
+  namespace: string,
+  type: string,
+  name: string,
+  rawDecl: Record<string, unknown>
+): ActionDecl {
+  const target = coinableType(registryStore, engine, namespace, type);
+  if (RESERVED.has(name) || Object.hasOwn(target.actions ?? {}, name)) {
+    throw new ProposalError(
+      'action_taken',
+      `${namespace}/${type}.${name} is already an action of the type`,
+      { type: `${namespace}/${type}`, name }
+    );
+  }
+  const decl = checkedDecl(rawDecl, target.fields);
+  try {
+    assertTypeActions(type, { fields: target.fields, actions: { [name]: decl } });
+  } catch (err) {
+    throw invalid(err instanceof Error ? err.message : String(err), 'decl');
+  }
+  return decl;
+}
+
+/**
+ * {@link checkWord} for a stored word `row`, against its type as it is now.
+ *
+ * @throws ProposalError as {@link checkWord}, or `invalid_params` for a declaration that is not an object
+ */
+export function checkStoredWord(
+  registryStore: RegistryStore,
+  engine: EngineHandle,
+  row: Row
+): void {
+  const decl: unknown = JSON.parse(String(row.declJson));
+  if (!isObject(decl)) throw invalid("the word's stored declaration is not an object", 'decl');
+  checkWord(
+    registryStore,
+    engine,
+    String(row.targetNamespace),
+    String(row.targetType),
+    String(row.name),
+    decl
+  );
+}
+
 export function makeProposeActionResolver(
   deps: ProposeActionResolverDeps
 ): (ctx: RequestContext, args: ResolverArgs) => Promise<Row> {
@@ -234,19 +290,10 @@ export function makeProposeActionResolver(
       );
     }
     // Refused before the lock and any row write.
-    const target = coinableType(deps.registryStore, binding.engine, namespace, type);
+    const decl = checkWord(deps.registryStore, binding.engine, namespace, type, name, input.decl);
     const qualified = `${namespace}/${type}`;
     const taken = (why: string) =>
       new ProposalError('action_taken', `${qualified}.${name} ${why}`, { type: qualified, name });
-    if (RESERVED.has(name) || Object.hasOwn(target.actions ?? {}, name)) {
-      throw taken('is already an action of the type');
-    }
-    const decl = checkedDecl(input.decl, target.fields);
-    try {
-      assertTypeActions(type, { fields: target.fields, actions: { [name]: decl } });
-    } catch (err) {
-      throw invalid(err instanceof Error ? err.message : String(err), 'decl');
-    }
     // Must name the principal the engine passes the layer as `identity.id` (pendingFor, used).
     const proposer = resolveIdentity(ctx).id;
     const declJson = JSON.stringify(canonicalize(decl));
@@ -277,9 +324,10 @@ export function makeProposeActionResolver(
           throw taken('was vetoed, retired or superseded by code, and stays closed');
         }
 
-        // The name's one pending record: the proposer's own, or another proposer's
-        // lapsed word, which `nameState` reports as free and this define takes over.
-        const own = rows.find((r) => r.status === 'pending' && r.archived !== true);
+        // The name's one pending or earned record: the proposer's own, or another
+        // proposer's lapsed pending word, which `nameState` reports as free and this
+        // define takes over. An earned word never lapses.
+        const own = rows.find((r) => isPrivate(r.status) && r.archived !== true);
         const mine = own?.proposedBy === proposer;
         const lapsed = own !== undefined && isLapsed(own, now);
         // An identical redefinition keeps the record, and its count, as it is.
@@ -302,12 +350,18 @@ export function makeProposeActionResolver(
           if (
             held === null ||
             held.id !== own.id ||
-            held.status !== 'pending' ||
+            !isPrivate(held.status) ||
             held.archived === true ||
             held.proposedBy !== own.proposedBy ||
             (!mine && !isLapsed(held, now))
           ) {
             throw taken('was promoted or closed while this define ran, and stays as it is');
+          }
+          // Frozen until decided, so approval publishes the definition and coiner it earned with.
+          if (held.status === 'earned' && (!mine || held.declJson !== declJson)) {
+            throw taken(
+              'has earned promotion and awaits approval; it is approved or vetoed as it stands'
+            );
           }
         }
 

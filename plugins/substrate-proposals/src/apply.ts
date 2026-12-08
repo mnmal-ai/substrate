@@ -404,9 +404,20 @@ export interface ApplyTypeIndexOptionsArgs extends TypeIndexOptions {
 /**
  * Give a registered proposed type the indexes and natural order its row
  * stores, validated against the fields it has now (proposed ones included).
- * Storage builds them on the next `ensureTypeStorage`.
+ * Storage builds them on the next `ensureTypeStorage`. A proposal record type
+ * is refused, whatever row names it: reinstalling it would replace the gated
+ * entries its writes go through.
+ *
+ * @throws ProposalError `index_on_code_defined_type` for a proposal record type
  */
 export function applyTypeIndexOptions(args: ApplyTypeIndexOptionsArgs): void {
+  if ((PROPOSAL_TYPE_NAMES as readonly string[]).includes(args.typeName)) {
+    throw new ProposalError(
+      'index_on_code_defined_type',
+      `${args.namespace}/${args.typeName} holds proposal records and is defined in code; its indexes are not proposed`,
+      { namespace: args.namespace }
+    );
+  }
   const binding = args.registryStore.getBinding(args.namespace);
   const existing = binding.registry.get(args.typeName);
   if (!existing) throw new Error(`type '${args.typeName}' not registered`);

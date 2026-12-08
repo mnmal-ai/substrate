@@ -3,9 +3,12 @@
  *
  * `createProposalsPlugin` wires together:
  *   - the reserved control-plane namespace (`_system_proposals`) housing the
- *     NamespaceProposal autoCRUD type + the propose_namespace mutation
+ *     NamespaceProposal autoCRUD type + the propose_namespace mutation, and
+ *     approve_proposal / reject_proposal / withdraw_proposal for its rows and
+ *     for coined words
  *   - one NamespaceDefinition per user-facing owned namespace (TypeProposal +
- *     FieldProposal autoCRUD + propose_type + propose_field mutations)
+ *     FieldProposal autoCRUD + propose_type + propose_field mutations, and
+ *     approve_proposal / reject_proposal / withdraw_proposal for their rows)
  *   - a shared RegistryStore closed over by all mutation resolvers so
  *     apply-proposal + reconcile + cluster-listener paths can reach the live
  *     registry at runtime
@@ -40,6 +43,15 @@ import {
 } from './capability.js';
 import type { ProposalsPluginConfig } from './config.js';
 import { CONTROL_NAMESPACE, defineControlPlaneTypes } from './control-plane.js';
+import {
+  makeApproveProposalResolver,
+  makeControlApproveResolver,
+  makeControlRejectResolver,
+  makeControlWithdrawResolver,
+  makeRejectProposalResolver,
+  makeWithdrawProposalResolver
+} from './decide-resolvers.js';
+import { Gate } from './gate.js';
 import {
   namespaceDropParticipant,
   reconcileClusterNamespaces,
@@ -85,6 +97,22 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
   const policy = makeProposePolicy(capability);
   const indexCapability = config.indexCapability ?? DEFAULT_INDEX_CAPABILITY;
   const dropCapability = config.dropCapability;
+  registryStore.gate = new Gate(
+    config,
+    (ns) => registryStore.has(ns) && registryStore.getBinding(ns).gated === true
+  );
+  if (capability === '' && registryStore.gate.configured) {
+    throw new Error(
+      'gating (gatedNamespaces or gateNewNamespaces) needs a proposeCapability: an empty proposeCapability leaves proposing open to everyone, so nothing would be held for approval'
+    );
+  }
+  // Refused gated or not: awaiting rows a gated run left behind stay approvable.
+  if (registryStore.gate.approveCapability === '') {
+    throw new Error(
+      'approveCapability cannot be empty: an empty approveCapability lets every caller approve, so approval would check nothing, including for proposals left awaiting by an earlier gated run'
+    );
+  }
+  const approvePolicy = makeProposePolicy(registryStore.gate.approveCapability);
   const now = config.now ?? ((): Date => new Date());
   // Built from the ActionProposal records in onStart.
   let actionLayer: ProposalActionLayer | undefined;
@@ -128,6 +156,22 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       resolver: makeProposeFieldResolver(deps),
       policy
     });
+    const decide = { namespace: deps.namespace, registryStore, type: deps, field: deps, now };
+    registerArgs.registry.register('approve_proposal', {
+      kind: 'mutation',
+      resolver: makeApproveProposalResolver(decide),
+      policy: approvePolicy
+    });
+    registerArgs.registry.register('reject_proposal', {
+      kind: 'mutation',
+      resolver: makeRejectProposalResolver(decide),
+      policy: approvePolicy
+    });
+    registerArgs.registry.register('withdraw_proposal', {
+      kind: 'mutation',
+      resolver: makeWithdrawProposalResolver(decide),
+      policy
+    });
   };
 
   // Control-plane ns hosts the NamespaceProposal autoCRUD type. Installed first
@@ -150,22 +194,46 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       // handle is late-bound by `onStart` (see below) so the resolver can call
       // `controlEngine.addNamespace` and route create/update writes through
       // autoCRUD.
+      const namespaceDeps = {
+        controlNamespace: CONTROL_NAMESPACE,
+        registryStore,
+        // Wrapper closes over the late-bound `lookupDataset` so onStart's
+        // swap to `engine.datasetFor` takes effect on every resolver call.
+        datasetFor: (ns: string): Dataset | undefined => lookupDataset(ns),
+        edges: ctx.edges,
+        pubsub: config.pubsub,
+        proposeCapability: capability,
+        indexCapability,
+        ...(dropCapability !== undefined && { dropCapability }),
+        registerProposalMutations
+      };
       ctx.registry.register('propose_namespace', {
         kind: 'mutation',
-        resolver: makeProposeNamespaceResolver({
-          controlNamespace: CONTROL_NAMESPACE,
-          registryStore,
-          // Wrapper closes over the late-bound `lookupDataset` so onStart's
-          // swap to `engine.datasetFor` takes effect on every resolver call.
-          datasetFor: (ns: string): Dataset | undefined => lookupDataset(ns),
-          edges: ctx.edges,
-          pubsub: config.pubsub,
-          proposeCapability: capability,
-          indexCapability,
-          ...(dropCapability !== undefined && { dropCapability }),
-          registerProposalMutations
-        }),
+        resolver: makeProposeNamespaceResolver(namespaceDeps),
         policy
+      });
+
+      // Deciding a NamespaceProposal or a coined word. Each checks its right in
+      // the resolver: approve and reject the approve capability; withdraw, by
+      // the proposer only, the propose capability, or for a word what coining it needs.
+      const controlDecide = {
+        namespace: namespaceDeps,
+        registryStore,
+        layer: () => actionLayer,
+        now,
+        proposePolicy: policy
+      };
+      ctx.registry.register('approve_proposal', {
+        kind: 'mutation',
+        resolver: makeControlApproveResolver(controlDecide)
+      });
+      ctx.registry.register('reject_proposal', {
+        kind: 'mutation',
+        resolver: makeControlRejectResolver(controlDecide)
+      });
+      ctx.registry.register('withdraw_proposal', {
+        kind: 'mutation',
+        resolver: makeControlWithdrawResolver(controlDecide)
       });
 
       // propose_index — index changes on any namespace's types, so it lives on
@@ -225,12 +293,12 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
     name: 'substrate-proposals',
     contractVersion: '>=1.0.0-alpha.0 <2.0.0',
     namespaces,
-    onboardInstructions: buildOnboardBody(config.ownedNamespaces) as unknown as Record<
+    onboardInstructions: buildOnboardBody(config.ownedNamespaces, config) as unknown as Record<
       string,
       unknown
     >,
     routes: (router, ctx): void => {
-      registerOnboardRoute(router, ctx, config.ownedNamespaces);
+      registerOnboardRoute(router, ctx, config.ownedNamespaces, config);
     },
     async onStart(ctx: PluginLifecycleContext): Promise<void> {
       // Wire control-plane FIRST so propose_namespace can use the engine
@@ -288,6 +356,9 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       });
 
       const allNs = [...config.ownedNamespaces, ...hotAddedNamespaces];
+      for (const name of registryStore.gate.unmatched(allNs)) {
+        log(`gatedNamespaces names '${name}', which is not an owned or hot-added namespace`);
+      }
       for (const ns of allNs) {
         // Wire schema-cache invalidation BEFORE reconcile / any later
         // applyType / applyField call.
@@ -322,7 +393,8 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
         dataset: controlBinding.dataset,
         pubsub: config.pubsub,
         metric: (name, payload) => ctx.metric(name, payload),
-        onSkip: (row, err) => skipped(CONTROL_NAMESPACE, row, err)
+        onSkip: (row, err) => skipped(CONTROL_NAMESPACE, row, err),
+        isGated: (ns) => registryStore.isGatedNow(ns)
       });
       // Every page: lapsed words stay live records, so their number only grows.
       const actionRows: Row[] = [];
@@ -377,6 +449,7 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       });
 
       await setupClusterNamespaceListener({
+        controlNamespace: CONTROL_NAMESPACE,
         pubsub: config.pubsub,
         registryStore,
         engine: ctx.engine,

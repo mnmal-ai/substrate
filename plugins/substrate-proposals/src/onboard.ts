@@ -18,6 +18,7 @@ import type {
   SubstrateResponse
 } from '@mnmal-ai/substrate-types';
 import { CONTROL_NAMESPACE } from './control-plane.js';
+import { DEFAULT_APPROVE_CAPABILITY, type GateConfig } from './gate.js';
 
 export interface OnboardBody {
   plugin: string;
@@ -35,6 +36,18 @@ export interface OnboardBody {
   };
   constraints: string[];
   collisions: Record<string, string>;
+  approvalGate: {
+    summary: string;
+    gatedNamespaces: readonly string[] | 'every namespace';
+    newNamespacesWait: boolean;
+    approveCapability: string;
+    mutations: {
+      approve_proposal: MutationDoc;
+      reject_proposal: MutationDoc;
+      withdraw_proposal: MutationDoc;
+    };
+    refusals: Record<string, string>;
+  };
   examples: {
     addNewNamespace: Record<string, unknown>;
     addNewType: Record<string, unknown>;
@@ -50,13 +63,17 @@ interface MutationDoc {
   returns: Record<string, string>;
 }
 
-export function buildOnboardBody(ownedNamespaces: ReadonlyArray<string>): OnboardBody {
+export function buildOnboardBody(
+  ownedNamespaces: ReadonlyArray<string>,
+  gate: GateConfig = {}
+): OnboardBody {
   return {
     plugin: 'substrate-proposals',
     description:
       'Lets authorised agents add new namespaces, new types, and new fields at runtime. ' +
       'Proposed namespaces and types become immediately queryable/mutatable via autoCRUD — ' +
-      'no restart, no code change. The reserved control-plane namespace ' +
+      'no restart, no code change — except where the approval gate holds them until a key ' +
+      'with the approve capability approves them (see approvalGate). The reserved control-plane namespace ' +
       `\`${CONTROL_NAMESPACE}\` is always installed; it houses the NamespaceProposal autoCRUD ` +
       'type that records every runtime namespace addition for audit + restart recovery. ' +
       'Statically-owned namespaces in this deployment: ' +
@@ -96,6 +113,7 @@ export function buildOnboardBody(ownedNamespaces: ReadonlyArray<string>): Onboar
           id: 'uuid — the NamespaceProposal record id',
           ns: 'string',
           applied: 'boolean — true once the namespace is live in the engine',
+          status: "'awaiting' when new namespaces wait for approval, else 'applied'",
           appliedAt: 'ISO-8601 datetime',
           proposedBy: 'string — the signed caller id; never taken from params',
           'proposedAt / proposedReason': 'when, and the echoed rationale',
@@ -127,6 +145,7 @@ export function buildOnboardBody(ownedNamespaces: ReadonlyArray<string>): Onboar
           id: 'uuid — the TypeProposal record id',
           typeName: 'string',
           applied: 'boolean — true once the type is live in the registry',
+          status: "'awaiting' in a gated namespace, else 'applied'",
           appliedAt: 'ISO-8601 datetime',
           resultingSchemaVersion:
             'string — schemaVersion hash of the registry AFTER this proposal applied; null until applied',
@@ -153,6 +172,7 @@ export function buildOnboardBody(ownedNamespaces: ReadonlyArray<string>): Onboar
           targetType: 'string',
           fieldName: 'string',
           applied: 'boolean',
+          status: "'awaiting' in a gated namespace, else 'applied'",
           appliedAt: 'ISO-8601 datetime',
           resultingSchemaVersion:
             'string — schemaVersion hash of the registry AFTER this proposal applied; null until applied',
@@ -221,7 +241,7 @@ export function buildOnboardBody(ownedNamespaces: ReadonlyArray<string>): Onboar
     ],
     collisions: {
       namespace_already_proposed:
-        'A NamespaceProposal with this ns name already exists (non-archived). First-past-the-post — ' +
+        'A NamespaceProposal with this ns name already exists (not archived, rejected or withdrawn). First-past-the-post — ' +
         'the prior proposer wins. Error details include `{ by, at }` from the prior proposal so the ' +
         'caller can decide whether to retry under a different name or proceed against the existing ns. ' +
         'Exception: if your own earlier propose_namespace for this ns failed part-way (its row is ' +
@@ -237,8 +257,12 @@ export function buildOnboardBody(ownedNamespaces: ReadonlyArray<string>): Onboar
         "auto-provision storage — backend selection is the host's responsibility. Ensure the " +
         'binary or embedding host wires `datasetFor(ns)` before calling.',
       type_already_proposed:
-        'A TypeProposal with this typeName already exists in the namespace. Use propose_field to ' +
-        'extend it; do not re-propose.',
+        'A TypeProposal with this typeName already holds the name in the namespace: applied, or ' +
+        'awaiting a decision (a rejected or withdrawn one does not). Use propose_field to extend an ' +
+        'applied type; do not re-propose.',
+      field_already_proposed:
+        'A FieldProposal for this targetType.fieldName is awaiting a decision. Wait until it is ' +
+        'approved, rejected or withdrawn.',
       type_already_exists:
         'A code-declared type (or a previously-applied proposal) already owns this name. Same ' +
         'resolution path as above.',
@@ -264,6 +288,7 @@ export function buildOnboardBody(ownedNamespaces: ReadonlyArray<string>): Onboar
         "propose_index found the type's proposal changed while it ran: an add or orderedBy, or a " +
         'remove that retracts a declaration from a proposed type. Nothing was stored; retry.'
     },
+    approvalGate: approvalGateOf(gate),
     examples: {
       addNewNamespace: {
         mutate: {
@@ -328,12 +353,98 @@ export function buildOnboardBody(ownedNamespaces: ReadonlyArray<string>): Onboar
   };
 }
 
+/** The onboard section for the approval gate `gate` configures. */
+const BORN_GATED =
+  'A namespace approved while new namespaces were gated stays gated, whatever the config ' +
+  'says now, and gatedNamespaces does not list it.';
+
+function approvalGateOf(gate: GateConfig): OnboardBody['approvalGate'] {
+  const listed = gate.gatedNamespaces ?? [];
+  const newNamespacesWait = gate.gateNewNamespaces ?? false;
+  const approveCapability = gate.approveCapability ?? DEFAULT_APPROVE_CAPABILITY;
+  const on = listed.length > 0 || newNamespacesWait;
+  return {
+    summary: on
+      ? 'On. In a gated namespace propose_type and propose_field store the proposal with status ' +
+        '`awaiting` and change nothing else. It applies only when a key holding ' +
+        `\`${approveCapability}\`, other than the key that proposed it, calls approve_proposal. ` +
+        'When newNamespacesWait, propose_namespace waits the same way, and a namespace it adds ' +
+        'is gated from birth. A coined word in a gated namespace that earns promotion waits as ' +
+        '`earned`, still yours alone, until it is approved. A waiting proposal holds its name: ' +
+        'read its row by id to see its status, and do not propose the name again. ' +
+        BORN_GATED
+      : 'Off: proposals apply at once, with status `applied`. The mutations below still decide ' +
+        'any proposal an earlier gated run left `awaiting`. ' +
+        BORN_GATED,
+    gatedNamespaces: listed.includes('*') ? 'every namespace' : listed,
+    newNamespacesWait,
+    approveCapability,
+    mutations: {
+      approve_proposal: {
+        summary:
+          'Apply an awaiting proposal, or publish an earned word. Needs the approve capability ' +
+          'where the change lands. The key that proposed it is refused, whatever it holds. ' +
+          'Nothing notifies approvers, so poll: rows with status `awaiting` in <ns>/TypeProposal ' +
+          `and <ns>/FieldProposal, and in ${CONTROL_NAMESPACE}/NamespaceProposal (needs read in ${CONTROL_NAMESPACE}); ` +
+          `words with status \`earned\` in ${CONTROL_NAMESPACE}/ActionProposal.`,
+        frameKey:
+          '<ns>/approve_proposal for a TypeProposal or FieldProposal in <ns>; ' +
+          `${CONTROL_NAMESPACE}/approve_proposal for a NamespaceProposal (capability checked in ` +
+          `${CONTROL_NAMESPACE}) or an ActionProposal (checked in the word's namespace)`,
+        params: {
+          id: "uuid — the proposal row's id, never its shortId",
+          reason: 'optional string, stored as decisionReason; refused for a coined word'
+        },
+        returns: {
+          row: "the proposal row: status 'applied' (a word: 'promoted'), decidedBy, decidedAt"
+        }
+      },
+      reject_proposal: {
+        summary:
+          'Close an awaiting proposal as rejected. It stays for the record and frees its name. ' +
+          'Needs the approve capability. A coined word is not rejected: an archive vetoes it.',
+        frameKey: `<ns>/reject_proposal, or ${CONTROL_NAMESPACE}/reject_proposal for a NamespaceProposal`,
+        params: {
+          id: "uuid — the proposal row's id",
+          reason: 'string, required; stored as decisionReason'
+        },
+        returns: {
+          row: "the proposal row: status 'rejected', decidedBy, decidedAt, decisionReason"
+        }
+      },
+      withdraw_proposal: {
+        summary:
+          'Take back your own awaiting proposal, or your pending or earned word, freeing its name. ' +
+          'Only the key that proposed it. Needs the propose capability; for a word, what coining ' +
+          "it needs (mutate in the word's namespace).",
+        frameKey:
+          '<ns>/withdraw_proposal, or ' +
+          `${CONTROL_NAMESPACE}/withdraw_proposal for a NamespaceProposal or an ActionProposal`,
+        params: { id: "uuid — the proposal row's id" },
+        returns: { row: "the proposal row: status 'withdrawn'" }
+      }
+    },
+    refusals: {
+      not_awaiting:
+        'Nothing to decide: the proposal was already decided, archived or superseded, or the ' +
+        'word has not earned promotion (approve) or is already shared (withdraw).',
+      self_approval: 'The key that proposed it cannot approve it.',
+      not_proposer: 'Only the key that proposed it can withdraw it.',
+      reason_required: 'reject_proposal needs a non-empty reason.',
+      gated_direct_write:
+        "In a gated namespace a proposal record changes only through the plugin's mutations; " +
+        'archiving or deleting one that is not applied needs the drop capability.'
+    }
+  };
+}
+
 export function registerOnboardRoute(
   router: PluginRouter,
   _ctx: PluginRouteContext,
-  ownedNamespaces: ReadonlyArray<string>
+  ownedNamespaces: ReadonlyArray<string>,
+  gate: GateConfig = {}
 ): void {
-  const body = buildOnboardBody(ownedNamespaces);
+  const body = buildOnboardBody(ownedNamespaces, gate);
   const encoded = JSON.stringify(body);
   router.get(
     '/onboard',

@@ -134,6 +134,25 @@ A value its declared column cannot hold (an enum value outside the vocabulary, a
 
 A date written through a mutation, and a filter operand on a date field, must be an ISO 8601 instant: a date, a time and an offset, such as `2026-01-02T00:00:00Z` or `2026-01-02T09:00:00+01:00`. A date alone (`2026-01-02`) or a date-time with no offset is refused: a write with `invalid_field_type`, a filter with `type_mismatch`, each naming the field and the accepted form. So is a loose string such as `"yesterday"` or `"01/02/2026"`. Rows stored before 1.0.0-beta.1 with an offset-less date still read, as UTC.
 
+## Schema changes
+
+### Who approves schema changes
+
+**What you choose:** whether a schema change an agent proposes applies at once, or waits until a second key approves it. In `substrate-proposals.config.json`: `gatedNamespaces` (namespaces whose type and field proposals, and coined words, wait; `"*"` for all), `gateNewNamespaces` (whether `propose_namespace` waits) and `approveCapability` (the capability that approves and rejects).
+
+**The default:** nobody approves. `gatedNamespaces` is `[]` and `gateNewNamespaces` is `false`, so proposals apply at once, as they always have. `approveCapability` is `substrate.approve`.
+
+**What it costs:**
+
+- **Off.** Any key holding `substrate.propose` changes the schema of the namespaces it can write, with no second look. A `valueMap` narrowing rewrites stored values on the same call.
+- **On.** A proposal in a gated namespace is stored as `awaiting` and changes nothing until a key holding the approve capability, other than the proposer's, sends `approve_proposal`. Agents wait for that decision, and a gated namespace where no key holds the approve capability is frozen. The server checks keys, not people: give the approve capability only to keys you chose to decide, and keep it off the proposing keys.
+- **Every instance sharing a store must use the same settings.** An instance without the gate applies proposals at once, and the gated instances then install what it applied.
+- **A namespace approved under `gateNewNamespaces` is gated for good.** Nothing un-gates it; `drop_namespace` removes it.
+
+The mutations, the worked example and the sharp edges are in the [proposals plugin README](../plugins/substrate-proposals/README.md#approval-gate).
+
+**Later:** edit the config and restart. Proposals already awaiting stay awaiting when a namespace leaves the gate, and can still be approved, rejected or withdrawn. Proposals applied before the gate was turned on stay applied.
+
 ## Unique indexes and keys
 
 **What you choose:** which unique keys your types declare in `indexes`.

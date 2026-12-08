@@ -13,6 +13,7 @@ import {
   type ResolverArgs,
   ResolverFrameError
 } from '@mnmal-ai/substrate-types';
+import { TRUSTED_WRITE } from './capability.js';
 import { CONTROL_NAMESPACE } from './control-plane.js';
 import { ProposalError } from './errors.js';
 import {
@@ -21,8 +22,9 @@ import {
   type FieldSpecJson,
   parseFieldSpec
 } from './field-spec-json.js';
+import { isLiveProposal, LIVE } from './gate.js';
 import type { RegistryStore } from './registry-store.js';
-import { isLiveProposal, LIVE, lockedInIdOrder, lockedRow } from './row-lock.js';
+import { lockedInIdOrder, lockedRow } from './row-lock.js';
 
 /**
  * The crossRef target check for a proposal in `namespace`. The control plane
@@ -178,7 +180,10 @@ const SPEC_KEYS: ReadonlySet<string> = new Set([
  * param that is not a string is refused; a spec string that does not parse is
  * left to apply, which refuses it. A mutate array runs
  * per element through the check; an array of updates first locks every row
- * it names, in id order.
+ * it names, in id order. A write the plugin makes for itself
+ * ({@link TRUSTED_WRITE}) is held to every rule but the read rule: the
+ * resolver making it checked the same references against its caller's read
+ * first, and an approval does not re-check them against the approver.
  *
  * @throws ProposalError `invalid_field_spec` from the wrapped resolvers, or
  *   `invalid_params` for a spec param that is not a string
@@ -212,8 +217,12 @@ export function gateProposalReferences(
       const after = isUpdate ? await rowAfterUpdate(key, type, params, args.dataset) : undefined;
       const row = isUpdate ? after?.row : params;
       if (row !== undefined) {
-        const check = crossRefTargetCheck(store, namespace, always, (ns) =>
-          canReadNamespace(ctx.identity, ns)
+        const trusted = (args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true;
+        const check = crossRefTargetCheck(
+          store,
+          namespace,
+          always,
+          trusted ? always : (ns) => canReadNamespace(ctx.identity, ns)
         );
         for (const [name, spec] of specs(row)) {
           if (parses(spec)) assertCrossRefTargets(name, spec, check);

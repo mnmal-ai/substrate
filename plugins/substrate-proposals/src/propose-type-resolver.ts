@@ -1,9 +1,11 @@
 /**
  * Factory for the propose_type mutation resolver.
  *
- * Validates ownership, deduplicates pending proposals, stores the TypeProposal
- * row, applies the type to the live Registry via applyTypeProposal, marks the
- * row applied, and emits a PubSub notification.
+ * Validates ownership, refuses a name another proposal still holds, stores
+ * the TypeProposal row, applies the type to the live Registry via
+ * applyTypeProposal, marks the row applied, and emits a PubSub notification.
+ * In a gated namespace it stores the row as `awaiting` and stops;
+ * `approve_proposal` applies it later through `applyTypeRow`.
  *
  * Writes route through the autoCRUD `createTypeProposal` resolver on the
  * caller's own transaction when the engine handle is wired (production:
@@ -39,6 +41,7 @@ import {
   assertValidTypeProposal,
   proposedFieldDefs,
   type TypeIndexOptions,
+  typeIndexOptionsOf,
   typeProposalRegistryKeys
 } from './apply.js';
 import { typeHasRowsHeld } from './capability.js';
@@ -52,6 +55,8 @@ import {
 } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import { assertNotEngineInjected, type FieldSpecJson } from './field-spec-json.js';
+import { BLOCKS_NAME, HOLDS_NAME_STATUS } from './gate.js';
+import { storedType } from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { RegistryStore } from './registry-store.js';
 
@@ -120,9 +125,7 @@ export function makeProposeTypeResolver(
       crossRefTargetCheck(
         deps.registryStore,
         deps.namespace,
-        (ns, type) =>
-          (ns === deps.namespace && type === input.typeName) ||
-          deps.registryStore.ownsType(ns, type),
+        ownedTarget(deps, input.typeName),
         (ns) => canReadNamespace(ctx.identity, ns)
       )
     );
@@ -162,6 +165,15 @@ export function makeProposeTypeResolver(
   };
 }
 
+/** A crossRef may target an owned type that exists, or the type `typeName` itself. */
+function ownedTarget(
+  deps: ProposeTypeResolverDeps,
+  typeName: string
+): (ns: string, type: string) => boolean {
+  return (ns, type) =>
+    (ns === deps.namespace && type === typeName) || deps.registryStore.ownsType(ns, type);
+}
+
 function indexOptionsOf(input: ProposeTypeInput): TypeIndexOptions {
   const { indexes, orderedBy, expectedSize } = input;
   return {
@@ -172,13 +184,14 @@ function indexOptionsOf(input: ProposeTypeInput): TypeIndexOptions {
 }
 
 /**
- * Whether `typeName` has storage already: any TypeProposal row by that name,
- * or any row of the type, archived and tombstoned ones included, so a
- * propose-only caller cannot clear the signal by deleting them.
+ * Whether `typeName` has storage already: any TypeProposal row by that name
+ * that was not rejected or withdrawn (neither was ever applied), or any row of
+ * the type, archived and tombstoned ones included, so a propose-only caller
+ * cannot clear the signal by deleting them.
  */
 async function hasStorage(dataset: Dataset, typeName: string): Promise<boolean> {
   const proposals = await dataset.read('TypeProposal', {
-    where: { typeName: { eq: typeName } },
+    where: { AND: [{ typeName: { eq: typeName } }, HOLDS_NAME_STATUS] },
     includeDeleted: true,
     limit: 1
   });
@@ -186,7 +199,10 @@ async function hasStorage(dataset: Dataset, typeName: string): Promise<boolean> 
   return typeHasRowsHeld(dataset, typeName);
 }
 
-/** Steps 2-7, run while holding the proposal lock for this type name. */
+/**
+ * Steps 2-7, run while holding the proposal lock for this type name. In a
+ * gated namespace it stops after the step-3 write; `applyTypeRow` is 4-7.
+ */
 async function proposeTypeLocked(
   deps: ProposeTypeResolverDeps,
   ctx: RequestContext,
@@ -197,19 +213,16 @@ async function proposeTypeLocked(
   // The signed caller, never a param: the row is the audit trail.
   const proposedBy = resolveIdentity(ctx).id;
 
-  // Step 2 — check for an existing non-archived proposal for the same type
+  // Step 2 — refuse while another proposal holds the name (not archived,
+  // rejected or withdrawn).
   const existing = await args.dataset.read('TypeProposal', {
-    where: {
-      AND: [{ typeName: { eq: typeName } }, { archived: { eq: false } }]
-    },
+    where: { AND: [{ typeName: { eq: typeName } }, BLOCKS_NAME] },
     limit: 1
   });
-
-  if (existing.rows.length > 0) {
-    const prior = existing.rows[0] as Row & {
-      proposedBy: string;
-      proposedAt: Date | string;
-    };
+  const prior = existing.rows[0] as
+    | (Row & { proposedBy: string; proposedAt: Date | string })
+    | undefined;
+  if (prior !== undefined) {
     throw new ProposalError(
       'type_already_proposed',
       `TypeProposal for '${typeName}' already exists (proposed by ${String(prior.proposedBy)})`,
@@ -220,6 +233,89 @@ async function proposeTypeLocked(
   // Refuse what step 4 would reject BEFORE the step-3 row write, so a refusal
   // never leaves an applied=false row behind. After step 2, so a type applied
   // by an earlier proposal still reports `type_already_proposed`.
+  assertNameFree(deps, typeName, fields);
+
+  // Step 3 — write the initial proposal row (applied=false; `awaiting` in a
+  // gated namespace). Through autoCRUD when the engine is wired (production);
+  // raw dataset.write otherwise (resolver-direct tests).
+  const gated = await deps.registryStore.isGatedNow(deps.namespace);
+  const proposedAt = new Date();
+  const fieldsJson = JSON.stringify(fields);
+  const initialParams: Record<string, unknown> = {
+    typeName,
+    fieldsJson,
+    proposedBy,
+    proposedAt,
+    proposedReason,
+    applied: false,
+    appliedAt: null,
+    resultingSchemaVersion: null,
+    supersededByCode: false,
+    archived: false,
+    expectedSize: input.expectedSize ?? null,
+    actionsJson: input.actions === undefined ? null : JSON.stringify(input.actions),
+    ...(gated ? { status: 'awaiting' } : {})
+  };
+  const indexOpts = indexOptionsOf(input);
+  const indexFields: Record<string, unknown> = {
+    indexesJson: indexOpts.indexes ? JSON.stringify(indexOpts.indexes) : null,
+    orderedByJson: indexOpts.orderedBy ? JSON.stringify(indexOpts.orderedBy) : null
+  };
+
+  const binding = deps.registryStore.getBinding(deps.namespace);
+  const engine = binding.engine;
+
+  // The dataset assigns the proposal's id.
+  let newId: Id;
+  if (engine !== undefined) {
+    // One write carrying every field. The create policy reserves the index
+    // keys for `substrate.index`; declaring a new type's own needs only the
+    // propose capability, which the resolver's policy has already checked.
+    // A name that already has storage (an archived proposal, or rows) is an
+    // existing type, whose index options keep the create policy's gate.
+    // Trusted when gated, as only the plugin writes `status`.
+    const declaresIndexes = indexOpts.indexes !== undefined || indexOpts.orderedBy !== undefined;
+    const created = await writeInTx(
+      binding.registry,
+      ctx,
+      args,
+      'createTypeProposal',
+      { ...initialParams, ...indexFields },
+      !(declaresIndexes && (await hasStorage(args.dataset, typeName))),
+      gated
+    );
+    newId = created.id;
+  } else {
+    const writeResult = await args.dataset.write('TypeProposal', [
+      { ...initialParams, ...indexFields }
+    ]);
+    const id = writeResult.ids[0];
+    if (id === undefined) {
+      throw new Error('dataset.write did not return an id for TypeProposal');
+    }
+    newId = id;
+  }
+
+  if (gated) {
+    // Awaiting approval: no registry change, no notification, no storage.
+    const stored = (await args.dataset.read('TypeProposal', { id: newId })).rows[0];
+    if (!stored) throw new Error(`TypeProposal row ${newId} not found after write`);
+    return stored;
+  }
+  return applyTypeRow(deps, ctx, args, { ...initialParams, ...indexFields, id: newId });
+}
+
+/**
+ * Refuses a name the live registry already holds, or one whose proposal would
+ * register an operation key the registry already holds.
+ *
+ * @throws ProposalError `type_already_exists`
+ */
+function assertNameFree(
+  deps: ProposeTypeResolverDeps,
+  typeName: string,
+  fields: Record<string, FieldSpecJson>
+): void {
   const liveRegistry = deps.registryStore.getBinding(deps.namespace).registry;
   if (liveRegistry.has(typeName)) {
     throw new ProposalError(
@@ -239,63 +335,61 @@ async function proposeTypeLocked(
       `Type '${typeName}' would register operation '${takenKey}', which is already registered in namespace '${deps.namespace}'`
     );
   }
+}
 
-  // Step 3 — write the initial proposal row (applied=false). Through
-  // autoCRUD when the engine is wired (production); raw dataset.write
-  // otherwise (resolver-direct tests).
-  const proposedAt = new Date();
-  const fieldsJson = JSON.stringify(fields);
-  const initialParams: Record<string, unknown> = {
+/**
+ * The checks that are about the world, not the caller: every crossRef target
+ * still a stored type, every `then` chain of its actions still reaching an
+ * action, the name free in the registry, no taken operation key. Whether the
+ * proposer could read a target was decided when it proposed.
+ *
+ * @throws ProposalError `invalid_field_spec`, `invalid_params` or `type_already_exists`
+ */
+export function assertTypeStillApplies(deps: ProposeTypeResolverDeps, row: Row): void {
+  const { typeName, fields, actions } = storedType(row);
+  assertValidTypeProposal(
     typeName,
-    fieldsJson,
-    proposedBy,
-    proposedAt,
-    proposedReason,
-    applied: false,
-    appliedAt: null,
-    resultingSchemaVersion: null,
-    supersededByCode: false,
-    archived: false,
-    expectedSize: input.expectedSize ?? null,
-    actionsJson: input.actions === undefined ? null : JSON.stringify(input.actions)
-  };
-  const indexOpts = indexOptionsOf(input);
-  const indexFields: Record<string, unknown> = {
-    indexesJson: indexOpts.indexes ? JSON.stringify(indexOpts.indexes) : null,
-    orderedByJson: indexOpts.orderedBy ? JSON.stringify(indexOpts.orderedBy) : null
-  };
+    fields,
+    crossRefTargetCheck(deps.registryStore, deps.namespace, ownedTarget(deps, typeName), () => true)
+  );
+  if (actions !== undefined) {
+    const engine = deps.registryStore.getBinding(deps.namespace).engine;
+    assertValidTypeActions(
+      deps.namespace,
+      typeName,
+      fields,
+      actions,
+      registryActions(engine?.federatedSchema() ?? {})
+    );
+  }
+  assertNameFree(deps, typeName, fields);
+}
 
+/** Who decided, stamped on the row by an approval; absent for an ungated proposal. */
+export interface Decision {
+  decidedBy: string;
+  decidedAt: Date;
+  decisionReason: string | null;
+}
+
+/**
+ * Applies the stored TypeProposal `row` (steps 4 to 7): registers the type
+ * and its index options, marks the row applied with `status: 'applied'` and
+ * `decision` when given, notifies peers, prepares storage. Returns the row as
+ * stored. The caller holds the type's proposal lock.
+ */
+export async function applyTypeRow(
+  deps: ProposeTypeResolverDeps,
+  ctx: RequestContext,
+  args: ResolverArgs & { dataset: Dataset },
+  row: Row,
+  decision?: Decision
+): Promise<Row> {
+  const { typeName, fields, actions } = storedType(row);
+  const indexOpts = typeIndexOptionsOf(row);
+  const newId = row.id;
   const binding = deps.registryStore.getBinding(deps.namespace);
   const engine = binding.engine;
-
-  // The dataset assigns the proposal's id.
-  let newId: Id;
-  if (engine !== undefined) {
-    // One write carrying every field. The create policy reserves the index
-    // keys for `substrate.index`; declaring a new type's own needs only the
-    // propose capability, which the resolver's policy has already checked.
-    // A name that already has storage (an archived proposal, or rows) is an
-    // existing type, whose index options keep the create policy's gate.
-    const declaresIndexes = indexOpts.indexes !== undefined || indexOpts.orderedBy !== undefined;
-    const created = await writeInTx(
-      binding.registry,
-      ctx,
-      args,
-      'createTypeProposal',
-      { ...initialParams, ...indexFields },
-      !(declaresIndexes && (await hasStorage(args.dataset, typeName)))
-    );
-    newId = created.id;
-  } else {
-    const writeResult = await args.dataset.write('TypeProposal', [
-      { ...initialParams, ...indexFields }
-    ]);
-    const id = writeResult.ids[0];
-    if (id === undefined) {
-      throw new Error('dataset.write did not return an id for TypeProposal');
-    }
-    newId = id;
-  }
 
   // Step 4 — apply the type to the live registry
   try {
@@ -307,7 +401,7 @@ async function proposeTypeLocked(
           namespace: deps.namespace,
           typeName,
           fields,
-          ...(input.actions !== undefined ? { actions: input.actions } : {}),
+          ...(actions !== undefined ? { actions } : {}),
           registryStore: deps.registryStore,
           dataset: deps.dataset,
           edges: deps.edges
@@ -351,17 +445,25 @@ async function proposeTypeLocked(
   const resultingSchemaVersion = (
     engine?.schemaFor(deps.namespace) ?? publishSchema(binding.registry)
   ).schemaVersion;
+  const applied = {
+    applied: true,
+    appliedAt: now,
+    resultingSchemaVersion,
+    status: 'applied',
+    ...decision
+  };
   let appliedRow: Row;
 
   if (engine !== undefined) {
-    // Trusted: steps 1-4 already authorised this proposal, storage and index options included.
+    // Trusted, and past the update policy: the propose or approve call has
+    // already authorised this proposal, storage and index options included.
     appliedRow = await writeInTx(
       binding.registry,
       ctx,
       args,
       'updateTypeProposal',
-      { id: newId, applied: true, appliedAt: now, resultingSchemaVersion },
-      false,
+      { id: newId, ...applied },
+      true,
       true
     );
     // autoCRUD's update returns `{ id }` on the projection above. The full
@@ -379,7 +481,7 @@ async function proposeTypeLocked(
     if (!rawRow) {
       throw new Error(`TypeProposal row ${newId} not found after write`);
     }
-    appliedRow = { ...rawRow, applied: true, appliedAt: now, resultingSchemaVersion };
+    appliedRow = { ...rawRow, ...applied };
     await args.dataset.write('TypeProposal', [appliedRow]);
   }
 

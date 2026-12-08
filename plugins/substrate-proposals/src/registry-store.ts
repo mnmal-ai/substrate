@@ -1,6 +1,14 @@
-import type { Dataset, EdgesStore, EngineHandle, Registry } from '@mnmal-ai/substrate-types';
+import {
+  type Dataset,
+  type EdgesStore,
+  type EngineHandle,
+  type Registry,
+  ResolverFrameError,
+  STORE_BUSY
+} from '@mnmal-ai/substrate-types';
 import { CONTROL_NAMESPACE } from './control-plane.js';
 import type { StorageScope } from './engine-write.js';
+import { Gate, hasGatedRow } from './gate.js';
 
 export interface NamespaceBinding {
   registry: Registry;
@@ -24,6 +32,13 @@ export interface NamespaceBinding {
   engine?: EngineHandle;
   /** True when the binding was created at runtime by `installHotAddedNamespace`. */
   hotAdded?: boolean;
+  /** True when approving a proposal for this namespace is required before it applies. */
+  gated?: boolean;
+  /**
+   * True when the cluster listener could not read whether this namespace is
+   * gated; {@link RegistryStore.isGatedNow} reads it again before answering.
+   */
+  gateUnread?: boolean;
   /** The propose_namespace attempt that may still undo this binding on rollback. */
   claim?: object;
 }
@@ -38,6 +53,8 @@ export interface NamespaceBinding {
  */
 export class RegistryStore {
   private readonly bindings = new Map<string, NamespaceBinding>();
+  /** Set once by `createProposalsPlugin`; ungated until then. */
+  gate: Gate = new Gate({}, () => false);
   readonly #storageAbort = new AbortController();
   /** This plugin instance's background storage work. */
   readonly storage: StorageScope = { signal: this.#storageAbort.signal, pending: new Set() };
@@ -46,6 +63,32 @@ export class RegistryStore {
   async stopStorage(): Promise<void> {
     this.#storageAbort.abort();
     await Promise.all([...this.storage.pending]);
+  }
+
+  /**
+   * Whether `ns` is gated, as `gate.isGated` answers once a binding marked
+   * `gateUnread` is settled: its NamespaceProposal rows are read again, the
+   * binding is gated when one of them is, and the mark is cleared.
+   *
+   * @throws ResolverFrameError `store_busy` when the rows still cannot be read; the mark stays
+   */
+  async isGatedNow(ns: string): Promise<boolean> {
+    const binding = this.bindings.get(ns);
+    if (binding?.gateUnread === true) {
+      let gated: boolean;
+      try {
+        gated = await hasGatedRow(this.getBinding(CONTROL_NAMESPACE).dataset, ns);
+      } catch {
+        throw new ResolverFrameError(
+          STORE_BUSY,
+          `whether namespace '${ns}' is gated cannot be read now, so nothing was done; retry`,
+          { namespace: ns }
+        );
+      }
+      if (gated) binding.gated = true;
+      binding.gateUnread = false;
+    }
+    return this.gate.isGated(ns);
   }
 
   /**

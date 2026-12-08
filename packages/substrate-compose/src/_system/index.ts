@@ -23,7 +23,8 @@ export { whoamiRoute } from '../routes/whoami.js';
 export {
   BACKFILL_MAX_ROWS,
   type BackfillFieldRouteDeps,
-  backfillFieldRoute
+  backfillFieldRoute,
+  PROPOSAL_NOTE_FIELDS
 } from './backfill-field.js';
 export {
   type AuditEmitInput,

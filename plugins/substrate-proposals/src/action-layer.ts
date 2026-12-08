@@ -1,9 +1,12 @@
 /**
  * The coined action words this engine knows, kept from the ActionProposal
- * records: each proposer's pending words, each type's promoted words, and the
- * names closed on their type (vetoed, retired or superseded by code). It also
- * counts each committed use of a pending word, promotes the word once the
- * uses are evidence enough, and applies each change a peer announces.
+ * records: each proposer's pending and earned words, each type's promoted
+ * words, and the names closed on their type (vetoed, retired or superseded by
+ * code; a withdrawn word frees its name). It also counts each committed use
+ * of a pending word, promotes the word once the uses are evidence enough (in a
+ * gated namespace it is earned instead, and waits for
+ * {@link ProposalActionLayer.approve}), and applies each change a peer
+ * announces.
  */
 
 import type {
@@ -18,7 +21,9 @@ import type {
   Schema
 } from '@mnmal-ai/substrate-types';
 import type { PubSub } from './config.js';
+import { ProposalError } from './errors.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
+import type { Decision } from './propose-type-resolver.js';
 import { lockedRow } from './row-lock.js';
 
 /** Counted uses a pending word needs to be promoted. */
@@ -56,6 +61,8 @@ export interface ProposalActionLayerDeps {
   metric: (name: string, payload: Record<string, unknown>) => void;
   /** A record the layer cannot read; it is left out. */
   onSkip?: (row: Row, err: unknown) => void;
+  /** Whether `ns` holds its words for approval once they have earned promotion. */
+  isGated: (ns: string) => Promise<boolean>;
 }
 
 /** Who a use's write is stamped as. */
@@ -67,10 +74,21 @@ const time = (v: unknown): number =>
   v === null || v === undefined ? 0 : new Date(v as string | Date).getTime();
 
 /**
+ * Whether a word with `status` is usable by its proposer alone: pending, or
+ * earned and awaiting approval in a gated namespace.
+ */
+export function isPrivate(status: unknown): boolean {
+  return status === 'pending' || status === 'earned';
+}
+
+/**
  * Whether a pending word has gone unused for {@link LAPSE_MS}, counted from
- * its last counted use or its latest (re)definition, whichever is later.
+ * its last counted use or its latest (re)definition, whichever is later. An
+ * earned word never lapses: it stays its proposer's, as it stands, until it
+ * is approved or vetoed.
  */
 export function isLapsed(row: Row, now: Date): boolean {
+  if (row.status === 'earned') return false;
   return now.getTime() - Math.max(time(row.lastUseAt), time(row.proposedAt)) >= LAPSE_MS;
 }
 
@@ -92,6 +110,22 @@ export function registryActions(federated: Record<string, Schema>): Map<string, 
 
 /** What a record whose name code now declares becomes. */
 const SUPERSEDED = { status: 'superseded', supersededByCode: true, archived: true };
+
+/** Whether `ns/type` has {@link MAX_PUBLISHED_PER_TYPE} published words, as `tx` reads them. */
+async function typeFull(tx: Dataset, ns: string, type: string): Promise<boolean> {
+  const { rows } = await tx.read('ActionProposal', {
+    where: {
+      AND: [
+        { targetNamespace: { eq: ns } },
+        { targetType: { eq: type } },
+        { status: { eq: 'promoted' } },
+        { archived: { eq: false } }
+      ]
+    },
+    limit: MAX_PUBLISHED_PER_TYPE
+  });
+  return rows.length >= MAX_PUBLISHED_PER_TYPE;
+}
 
 function mapOf<V>(maps: Map<string, Map<string, V>>, key: string): Map<string, V> {
   let map = maps.get(key);
@@ -126,7 +160,7 @@ export class ProposalActionLayer implements ActionLayer {
    */
   async load(rows: Row[], declaredNames: ReadonlySet<string>): Promise<void> {
     for (const row of rows) {
-      const live = row.archived !== true && (row.status === 'pending' || row.status === 'promoted');
+      const live = row.archived !== true && (isPrivate(row.status) || row.status === 'promoted');
       const key = `${String(row.targetNamespace)}/${String(row.targetType)}.${String(row.name)}`;
       if (!live || !declaredNames.has(key)) {
         this.apply(row);
@@ -158,10 +192,11 @@ export class ProposalActionLayer implements ActionLayer {
   }
 
   /**
-   * Upserts the word a record holds: a live pending one into its proposer's
-   * map, a live promoted one into its type's map. Any other record closes its
-   * name on its type. A word joining or leaving the published set drops its
-   * namespace's cached schema.
+   * Upserts the word a record holds: a live pending or earned one into its
+   * proposer's map, a live promoted one into its type's map. A withdrawn
+   * record leaves its proposer's map and frees its name; any other record
+   * closes its name on its type. A word joining or leaving the published set
+   * drops its namespace's cached schema.
    */
   apply(row: Row): void {
     const { targetNamespace: ns, targetType: type, name, proposedBy } = row;
@@ -176,9 +211,16 @@ export class ProposalActionLayer implements ActionLayer {
     }
     const qualified = `${ns}/${type}`;
     const key = `${qualified}.${name}`;
+    if (row.status === 'withdrawn') {
+      // Only this record's word: the name is free, so a later record may hold it, applied before or after.
+      for (const words of this.#pending.values()) {
+        if (words.get(key)?.row.id === row.id) words.delete(key);
+      }
+      return;
+    }
     for (const words of this.#pending.values()) words.delete(key);
     if (this.#promoted.get(qualified)?.delete(name) === true) this.#deps.invalidateSchemaCaches(ns);
-    if (row.archived === true || (row.status !== 'pending' && row.status !== 'promoted')) {
+    if (row.archived === true || (!isPrivate(row.status) && row.status !== 'promoted')) {
       this.#closed.add(key);
       return;
     }
@@ -190,7 +232,7 @@ export class ProposalActionLayer implements ActionLayer {
       return;
     }
     const word: Word = { row, decl, qualified, name };
-    if (row.status === 'pending') {
+    if (isPrivate(row.status)) {
       mapOf(this.#pending, proposedBy).set(key, word);
     } else {
       mapOf(this.#promoted, qualified).set(name, word);
@@ -223,12 +265,17 @@ export class ProposalActionLayer implements ActionLayer {
     return out;
   }
 
-  /** Records a use of each of the proposer's pending words in the background; never throws. */
+  /**
+   * Records a use of each of the proposer's pending words in the background;
+   * never throws. A use of an earned word is not counted, and takes no lock.
+   */
   used(identityId: string, actions: ReadonlyArray<{ type: string; name: string }>, at: Date): void {
     const words = this.#pending.get(identityId);
     for (const { type, name } of actions) {
-      const id = words?.get(`${type}.${name}`)?.row.id;
-      if (id === undefined) continue;
+      const row = words?.get(`${type}.${name}`)?.row;
+      // An earned word never returns to pending, so a cached status other than pending is final.
+      if (row === undefined || row.status !== 'pending') continue;
+      const id = row.id;
       const work = this.#recordUse(id, at).catch((err: unknown) =>
         this.#report('_system_proposals.action_use_failed', { id, type, name, error: message(err) })
       );
@@ -246,9 +293,10 @@ export class ProposalActionLayer implements ActionLayer {
    * Counts a use of the pending word `id` at `at` when it comes
    * {@link USE_SPACING_MS} after the last counted use, and promotes the word
    * once it has {@link PROMOTE_USES} and its type has fewer than
-   * {@link MAX_PUBLISHED_PER_TYPE} published, spaced or not. The record stays
-   * locked from its read to the commit. Once committed, the record joins this
-   * layer and peers are told.
+   * {@link MAX_PUBLISHED_PER_TYPE} published, spaced or not. In a gated
+   * namespace the word is earned instead, whatever the cap, and stays its
+   * proposer's until approved. The record stays locked from its read to the
+   * commit. Once committed, the record joins this layer and peers are told.
    */
   async #recordUse(id: Id, at: Date): Promise<void> {
     const written = await this.#deps.dataset.withTransaction(async (tx): Promise<Row | null> => {
@@ -267,20 +315,10 @@ export class ProposalActionLayer implements ActionLayer {
       if (uses < PROMOTE_USES) return spaced ? store(counted) : null;
       const ns = String(row.targetNamespace);
       const type = String(row.targetType);
+      if (await this.#deps.isGated(ns)) return store({ ...counted, status: 'earned' });
       // One promotion per type at a time, so two words cannot both take its last slot.
       return withProposalLock(tx, proposalLockKey('action', ns, type), async () => {
-        const { rows: published } = await tx.read('ActionProposal', {
-          where: {
-            AND: [
-              { targetNamespace: { eq: ns } },
-              { targetType: { eq: type } },
-              { status: { eq: 'promoted' } },
-              { archived: { eq: false } }
-            ]
-          },
-          limit: MAX_PUBLISHED_PER_TYPE
-        });
-        if (published.length >= MAX_PUBLISHED_PER_TYPE) return spaced ? store(counted) : null;
+        if (await typeFull(tx, ns, type)) return spaced ? store(counted) : null;
         const promotion = { ...counted, status: 'promoted', promotedAt: at };
         return store({
           ...promotion,
@@ -296,6 +334,49 @@ export class ProposalActionLayer implements ActionLayer {
         error: message(err)
       })
     );
+  }
+
+  /**
+   * Publishes the earned word `id` for every caller: status 'promoted', `promotedAt`, the decision,
+   * and the resulting schema version, under the type's action lock and the published-per-type cap.
+   * The caller holds that lock (`proposalLockKey('action', ns, type)`), as `approve_proposal`
+   * does, and applies the row to this layer and tells peers once `tx` commits.
+   * @throws ProposalError 'not_awaiting' when the word is not earned, 'pending_cap' when the type is full
+   */
+  async approve(id: Id, decision: Decision, tx: Dataset): Promise<Row> {
+    const row = await lockedRow('ActionProposal', id, tx);
+    if (row === null || row.status !== 'earned' || row.archived === true) {
+      const state = row?.archived === true ? 'archived' : `status ${String(row?.status ?? 'none')}`;
+      throw new ProposalError(
+        'not_awaiting',
+        `ActionProposal ${String(id)} has not earned promotion, so it is not awaiting approval (${state})`,
+        { id, status: row?.status ?? null }
+      );
+    }
+    const ns = String(row.targetNamespace);
+    const type = String(row.targetType);
+    if (await typeFull(tx, ns, type)) {
+      throw new ProposalError(
+        'pending_cap',
+        `${ns}/${type} has ${MAX_PUBLISHED_PER_TYPE} published words; one frees when an admin retires one`,
+        { type: `${ns}/${type}`, cap: MAX_PUBLISHED_PER_TYPE }
+      );
+    }
+    const promotion = {
+      status: 'promoted',
+      promotedAt: decision.decidedAt,
+      decidedBy: decision.decidedBy,
+      decidedAt: decision.decidedAt
+    };
+    const patch = {
+      ...promotion,
+      resultingSchemaVersion: this.#versionWith({ ...row, ...promotion }, row)
+    };
+    await tx.write('ActionProposal', [{ id: row.id, ...patch }], {
+      identity: PLUGIN_ACTOR,
+      now: decision.decidedAt
+    });
+    return { ...row, ...patch };
   }
 
   /** A metric whose sink may throw: the throw is dropped, so a use never fails loudly. */
@@ -322,9 +403,9 @@ export class ProposalActionLayer implements ActionLayer {
 
   /**
    * Who holds `name` on `qualifiedType` at `now`: nobody, `proposer` (pending,
-   * lapsed or not), someone else (pending and not lapsed, or promoted for
-   * everyone), or nobody ever again. Another proposer's lapsed word holds
-   * nothing: a define of its name takes its record over.
+   * lapsed or not, or earned), someone else (pending and not lapsed, earned,
+   * or promoted for everyone), or nobody ever again. Another proposer's lapsed
+   * word holds nothing: a define of its name takes its record over.
    */
   nameState(qualifiedType: string, name: string, proposer: string, now: Date): NameState {
     const key = `${qualifiedType}.${name}`;
@@ -340,7 +421,7 @@ export class ProposalActionLayer implements ActionLayer {
     return own ? 'own' : 'free';
   }
 
-  /** `proposer`'s pending words in `ns` that have not lapsed by `now`. */
+  /** `proposer`'s pending and earned words in `ns` that have not lapsed by `now`. */
   pendingCount(proposer: string, ns: string, now: Date): number {
     let count = 0;
     for (const w of this.#pending.get(proposer)?.values() ?? []) {

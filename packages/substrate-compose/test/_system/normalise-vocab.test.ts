@@ -30,7 +30,19 @@ const schema: Schema = {
   schemaVersion: 'v',
   mutations: {},
   types: {
-    Decision: { fields: { status, severity: loose, title: { kind: 'scalar', type: 'string' } } }
+    Decision: { fields: { status, severity: loose, title: { kind: 'scalar', type: 'string' } } },
+    TypeProposal: {
+      fields: {
+        status: {
+          kind: 'scalar',
+          type: 'string',
+          indexed: true,
+          nullable: true,
+          enum: ['awaiting', 'applied', 'rejected', 'withdrawn']
+        },
+        applied: { kind: 'scalar', type: 'boolean', indexed: true }
+      }
+    }
   }
 };
 
@@ -65,6 +77,11 @@ describe('normaliseVocabRoute', () => {
       { id: 'e', status: 'weird', severity: 'must' }
     ];
     await ns.write('Decision', rows, { identity: { kind: 'agent', id: 'seed' }, now: past });
+    // A stored status outside the vocabulary, which normalising would rewrite to 'applied'.
+    await ns.write('TypeProposal', [{ id: 'p', status: 'Applied', applied: false }], {
+      identity: { kind: 'agent', id: 'seed' },
+      now: past
+    });
     handler = normaliseVocabRoute({
       resolveDataset: (n) => (n === 'journal' ? ns : n === SYSTEM_NAMESPACE ? substrate : null),
       schemaFor: (n) => (n === 'journal' ? schema : null),
@@ -135,6 +152,25 @@ describe('normaliseVocabRoute', () => {
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({ kind: 'vocab_normalised', actorKid: 'test-admin' });
     expect(audit[0]?.details).toMatchObject({ ids: expect.arrayContaining(['b', 'c', 'd']) });
+  });
+
+  it('never rewrites the status of a proposal record, even for a caller with admin everywhere', async () => {
+    const admin = normaliseVocabRoute({
+      resolveDataset: (n) => (n === 'journal' ? ns : n === SYSTEM_NAMESPACE ? substrate : null),
+      schemaFor: (n) => (n === 'journal' ? schema : null),
+      now: () => new Date('2026-10-03T12:00:00Z'),
+      trustedProxies: [],
+      storeAdmin: () => true
+    });
+    for (const apply of [false, true]) {
+      const res = await admin(
+        req({ namespace: 'journal', type: 'TypeProposal', field: 'status', apply })
+      );
+      expect(res.status).toBe(403);
+      expect(json(res)).toMatchObject({ code: 'forbidden_field' });
+    }
+    expect((await ns.read('TypeProposal', { id: 'p' })).rows[0]?.status).toBe('Applied');
+    expect(await substrate.read(AUDIT_EVENT_TYPE, {})).toMatchObject({ rows: [] });
   });
 
   it('refuses _system', async () => {

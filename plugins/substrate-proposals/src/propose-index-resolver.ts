@@ -59,9 +59,11 @@ import {
 import type { PubSub } from './config.js';
 import { ensureStorageAfterCommit, notifyAfterCommit } from './engine-write.js';
 import { ProposalError, type ProposalErrorCode } from './errors.js';
+import { isLiveProposal, LIVE_PROPOSAL } from './gate.js';
+import { PROPOSAL_TYPE_NAMES } from './namespace.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { NamespaceBinding, RegistryStore } from './registry-store.js';
-import { isLiveProposal, lockedRow } from './row-lock.js';
+import { lockedRow } from './row-lock.js';
 
 const SYSTEM_NAMESPACE = '_system';
 const RECOMMENDATION_TYPE = 'IndexRecommendation';
@@ -322,21 +324,16 @@ async function proposeIndex(
 }
 
 /**
- * The applied, live TypeProposal row of `type` as read now, or undefined (a
- * code-defined type). A copy: memory hands back its stored row, which a later
- * write changes in place.
+ * The applied, live TypeProposal row of `type` as read now, or undefined when
+ * there is none (a code-defined type has none) or `type` is a proposal record
+ * type, whatever rows name it. A copy: memory hands back its stored row, which
+ * a later write changes in place.
  */
 async function proposalOf(binding: NamespaceBinding, type: string): Promise<Row | undefined> {
+  if ((PROPOSAL_TYPE_NAMES as readonly string[]).includes(type)) return undefined;
   const [row] = (
     await binding.dataset.read('TypeProposal', {
-      where: {
-        AND: [
-          { typeName: { eq: type } },
-          { applied: { eq: true } },
-          { supersededByCode: { eq: false } },
-          { archived: { eq: false } }
-        ]
-      },
+      where: { AND: [{ typeName: { eq: type } }, LIVE_PROPOSAL] },
       limit: 1
     })
   ).rows;

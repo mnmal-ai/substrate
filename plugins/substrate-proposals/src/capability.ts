@@ -18,9 +18,10 @@ import {
   ResolverFrameError
 } from '@mnmal-ai/substrate-types';
 import { ProposalError } from './errors.js';
+import { isLiveProposal, liveStatus } from './gate.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { RegistryStore } from './registry-store.js';
-import { isLiveProposal, lockedInIdOrder, lockedRow } from './row-lock.js';
+import { lockedInIdOrder, lockedRow } from './row-lock.js';
 
 export const DEFAULT_PROPOSE_CAPABILITY = 'substrate.propose';
 /** Changes a type's indexes or natural order (`propose_index`); separate from proposing schema. */
@@ -121,9 +122,10 @@ export async function typeHasRowsHeld(dataset: Dataset, typeName: string): Promi
  * TypeProposal and FieldProposal fields boot replay never reads, and no write
  * of which changes stored data: an update that touches only these leaves the
  * replayed type or field as it was. Anything else, a field added later
- * included, is checked.
+ * included, is checked. A gated namespace lets no client change them either
+ * ({@link gateDirectWrites}).
  */
-const BENIGN_PROPOSAL_FIELDS = new Set([
+export const BENIGN_PROPOSAL_FIELDS: ReadonlySet<string> = new Set([
   'id',
   'proposedReason',
   'proposedAt',
@@ -139,29 +141,41 @@ const BENIGN_PROPOSAL_FIELDS = new Set([
  * @throws ResolverFrameError `client_supplied_server_field` from an update that sets it
  */
 export function stampProposedBy(registry: Registry, types: readonly string[]): void {
+  wrapProposalWrites(registry, types, (ctx, args, isCreate) => {
+    const params = args.params ?? {};
+    if (isCreate) {
+      return { ...args, params: { ...params, proposedBy: resolveIdentity(ctx).id } };
+    }
+    if (params.proposedBy !== undefined) {
+      throw new ResolverFrameError(
+        CLIENT_SUPPLIED_SERVER_FIELD,
+        "Cannot supply server-controlled field 'proposedBy' on update",
+        { field: 'proposedBy', phase: 'update' }
+      );
+    }
+    return args;
+  });
+}
+
+/**
+ * Replaces each `create<Type>` and `update<Type>` entry of `types` so that
+ * `transform` runs on the args of the single resolver and of every element of
+ * a mutate array; a throw from an array element is reported against its index.
+ */
+function wrapProposalWrites(
+  registry: Registry,
+  types: readonly string[],
+  transform: (ctx: RequestContext, args: ResolverArgs, isCreate: boolean) => ResolverArgs
+): void {
   for (const type of types) {
     for (const key of [`create${type}`, `update${type}`]) {
       const entry = registry.get(key);
       if (entry === undefined) continue;
       const { resolver, batch } = entry;
       const isCreate = key.startsWith('create');
-      const stamped = (ctx: RequestContext, args: ResolverArgs): ResolverArgs => {
-        const params = args.params ?? {};
-        if (isCreate) {
-          return { ...args, params: { ...params, proposedBy: resolveIdentity(ctx).id } };
-        }
-        if (params.proposedBy !== undefined) {
-          throw new ResolverFrameError(
-            CLIENT_SUPPLIED_SERVER_FIELD,
-            "Cannot supply server-controlled field 'proposedBy' on update",
-            { field: 'proposedBy', phase: 'update' }
-          );
-        }
-        return args;
-      };
       registry.replace(key, {
         ...entry,
-        resolver: (ctx, args) => resolver(ctx, stamped(ctx, args)),
+        resolver: (ctx, args) => resolver(ctx, transform(ctx, args, isCreate)),
         ...(batch === undefined
           ? {}
           : {
@@ -170,12 +184,145 @@ export function stampProposedBy(registry: Registry, types: readonly string[]): v
                   ctx,
                   list.map((args, i) => {
                     try {
-                      return stamped(ctx, args);
+                      return transform(ctx, args, isCreate);
                     } catch (err) {
                       throw new BatchElementError(i, err);
                     }
                   })
                 )
+            })
+      });
+    }
+  }
+}
+
+/** Fields the server sets on a proposal record; no client write names them. */
+export const DECISION_FIELDS = [
+  'status',
+  'decidedBy',
+  'decidedAt',
+  'decisionReason',
+  'gated'
+] as const;
+
+/**
+ * A create or update of each of `types` that names a decision field is refused
+ * `client_supplied_server_field`, single or in a mutate array, unless the write
+ * carries TRUSTED_WRITE.
+ */
+export function guardDecisionFields(registry: Registry, types: readonly string[]): void {
+  wrapProposalWrites(registry, types, (_ctx, args) => {
+    if ((args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true) return args;
+    const params = args.params ?? {};
+    for (const field of DECISION_FIELDS) {
+      if (params[field] === undefined) continue;
+      throw new ResolverFrameError(
+        CLIENT_SUPPLIED_SERVER_FIELD,
+        `Cannot supply server-controlled field '${field}'`,
+        { field }
+      );
+    }
+    return args;
+  });
+}
+
+/** Records held one by one, whatever `isGated` says (see {@link gateDirectWrites}). */
+export interface HeldRecords {
+  /** Opens a refusal while `isGated` holds every write, in place of "namespace '<ns>' is gated". */
+  because: string;
+  /** Opens a refusal for a stored row held on its own; undefined when it is not held. */
+  row: (row: Record<string, unknown>) => string | undefined;
+}
+
+/**
+ * In a gated namespace (`isGated(namespace)`, asked on each call), for every
+ * caller: a direct create of each of `types` is refused, and an update is
+ * allowed only when it archives the row and nothing else; the fields an
+ * ungated namespace lets a client change ({@link BENIGN_PROPOSAL_FIELDS}) are
+ * refused too, so the record keeps who proposed, when and why. Archiving or
+ * deleting a row with any other status (awaiting, rejected, withdrawn) needs
+ * `dropCapability` in the namespace. Everything else is refused
+ * 'gated_direct_write'. A write let through goes on to the gates this one
+ * wraps, so archiving or deleting an applied row stays theirs. The decision
+ * is made on the stored row, found as the write finds it, locked until the
+ * write's transaction ends, and written by its stored id; a row that cannot
+ * be loaded is refused. A mutate array runs per element, an array of updates
+ * or deletes first locking every row it names in id order. A write carrying
+ * TRUSTED_WRITE passes, and an ungated namespace is left as it was.
+ *
+ * Given `held`, every update and delete loads its stored row, and a row
+ * `held.row` names is held by the same rules whatever `isGated` says, and is
+ * never deleted; arrays then always run per element.
+ */
+export function gateDirectWrites(
+  registry: Registry,
+  namespace: string,
+  isGated: (ns: string) => boolean | Promise<boolean>,
+  types: readonly string[],
+  dropCapability: string = DEFAULT_DROP_CAPABILITY,
+  held?: HeldRecords
+): void {
+  const drop = makeProposePolicy(dropCapability);
+  const because = held?.because ?? `namespace '${namespace}' is gated`;
+  for (const type of types) {
+    for (const op of ['create', 'update', 'delete'] as const) {
+      const key = `${op}${type}`;
+      const entry = registry.get(key);
+      if (entry === undefined) continue;
+      const { batch, resolver, ...rest } = entry;
+      const refuse = (opening: string, why: string): ProposalError =>
+        new ProposalError('gated_direct_write', `${key}: ${opening}; ${why}`, { namespace, type });
+      const guard: RegistryEntryResolver = async (ctx, args) => {
+        if ((args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true) {
+          return resolver(ctx, args);
+        }
+        const gated = await isGated(namespace);
+        if (!gated && (held === undefined || op === 'create')) return resolver(ctx, args);
+        if (op === 'create') {
+          throw refuse(because, `a ${type} row comes to exist only through its propose mutation`);
+        }
+        const params = Object.fromEntries(
+          Object.entries(args.params ?? {}).filter(([, v]) => v !== undefined)
+        );
+        const row = await lockedRow(type, params.id, args.dataset);
+        const own = row === null ? undefined : held?.row(row);
+        if (!gated && own === undefined) return resolver(ctx, args);
+        const opening = own ?? because;
+        if (row === null) {
+          throw refuse(opening, 'the row this write names cannot be loaded to check it');
+        }
+        if (own !== undefined && op === 'delete') {
+          throw refuse(opening, 'no client deletes it');
+        }
+        const changes = Object.keys(params).filter((k) => k !== 'id');
+        const removes = op === 'delete' || (changes.length === 1 && params.archived === true);
+        if (removes) {
+          if (!liveStatus(row) && !drop(ctx, args).allow) {
+            throw refuse(
+              opening,
+              `removing a proposal whose status is '${String(row.status)}' needs '${dropCapability}'; its proposer withdraws an awaiting one with withdraw_proposal`
+            );
+          }
+        } else {
+          throw refuse(
+            opening,
+            'a direct update may only archive a proposal, so its record keeps who proposed it, when and why; approve_proposal is the only way a proposal becomes live'
+          );
+        }
+        return resolver(ctx, { ...args, params: { ...args.params, id: row.id } });
+      };
+      const locked = lockedInIdOrder(type, guard);
+      registry.replace(key, {
+        ...rest,
+        resolver: guard,
+        // A create names no stored row to lock, and runs per element.
+        ...(op === 'create'
+          ? {}
+          : {
+              batch: async (ctx, list) =>
+                held !== undefined || (await isGated(namespace)) || batch === undefined
+                  ? locked(ctx, list)
+                  : batch(ctx, list)
             })
       });
     }
@@ -639,8 +786,9 @@ export function gateNamespaceProposalLiveness(
         }
         return resolver(ctx, { ...args, params: { ...args.params, id: row.id } });
       };
-      // A rename onto a name takes that name's proposal lock before the row's, as
-      // propose_namespace does, so its check for another proposal sees theirs.
+      // A rename onto a name takes that name's proposal lock, so its check for
+      // another proposal sees theirs. The control plane's direct-write gate,
+      // outside this one, has already locked the row.
       const onto = params.ns;
       return typeof onto === 'string' && !holds(onto) && dataset !== undefined
         ? withProposalLock(dataset, proposalLockKey('namespace', ctx.namespace, onto), checked)

@@ -23,8 +23,10 @@ import {
   DEFAULT_DROP_CAPABILITY,
   DEFAULT_INDEX_CAPABILITY,
   DEFAULT_PROPOSE_CAPABILITY,
+  gateDirectWrites,
   gateFieldProposalRemoval,
   gateTypeProposalRemoval,
+  guardDecisionFields,
   proposeToWrite,
   stampProposedBy
 } from './capability.js';
@@ -60,7 +62,12 @@ export function defineProposalTypes(
         /** `'small' | 'large'`, the proposer's size hint for the index advisor; null when none. */
         expectedSize: field.enum(['small', 'large'], { indexed: false, nullable: true }),
         /** The actions born with the type, `Record<string, ActionDecl>` as JSON; null for none. */
-        actionsJson: field.string({ indexed: false, nullable: true })
+        actionsJson: field.string({ indexed: false, nullable: true }),
+        /** Server-set: where the proposal stands; null on a row written before the approval gate. */
+        status: field.enum(['awaiting', 'applied', 'rejected', 'withdrawn'], { nullable: true }),
+        decidedBy: field.string({ nullable: true }),
+        decidedAt: field.date({ nullable: true }),
+        decisionReason: field.string({ indexed: false, nullable: true })
       }
     },
     FieldProposal: {
@@ -77,7 +84,12 @@ export function defineProposalTypes(
         appliedAt: field.date({ nullable: true }),
         resultingSchemaVersion: field.string({ nullable: true }),
         supersededByCode: field.boolean(),
-        archived: field.boolean()
+        archived: field.boolean(),
+        /** Server-set: where the proposal stands; null on a row written before the approval gate. */
+        status: field.enum(['awaiting', 'applied', 'rejected', 'withdrawn'], { nullable: true }),
+        decidedBy: field.string({ nullable: true }),
+        decidedAt: field.date({ nullable: true }),
+        decisionReason: field.string({ indexed: false, nullable: true })
       }
     }
   });
@@ -91,6 +103,15 @@ export function defineProposalTypes(
       gateFieldProposalRemoval(ctx.registry, dropCapability);
       gateProposalReferences(ctx.registry, namespace, registryStore);
       stampProposedBy(ctx.registry, PROPOSAL_TYPE_NAMES);
+      guardDecisionFields(ctx.registry, PROPOSAL_TYPE_NAMES);
+      // Outermost, so a gated namespace refuses a direct write before any other gate runs.
+      gateDirectWrites(
+        ctx.registry,
+        namespace,
+        (ns) => registryStore.isGatedNow(ns),
+        PROPOSAL_TYPE_NAMES,
+        dropCapability
+      );
     }
   };
 }

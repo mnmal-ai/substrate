@@ -2,6 +2,28 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+An opt-in approval gate for schema proposals. With it off, which is the default, proposals apply at once as before. Every instance that shares a store must use the same gate settings.
+
+### Added
+
+- **The approval gate in `substrate-proposals`.** Config keys `gatedNamespaces` (default `[]`, `"*"` for all), `gateNewNamespaces` (default `false`) and `approveCapability` (default `substrate.approve`, never empty). In a gated namespace `propose_type` and `propose_field` store the proposal as `awaiting` and change nothing until another key holding the approve capability approves it. With `gateNewNamespaces`, `propose_namespace` waits the same way, and the namespace it adds is gated from birth. A coined word in a gated namespace that earns promotion waits as `earned`, frozen, until approved. See the [plugin README](plugins/substrate-proposals/README.md#approval-gate).
+- **`approve_proposal`, `reject_proposal` and `withdraw_proposal`,** in each owned namespace and on `_system_proposals`. Each takes the proposal's UUID. New refusals: `not_awaiting`, `self_approval`, `not_proposer`, `reason_required`, `field_already_proposed` and `gated_direct_write`.
+- **A coiner withdraws its own pending or earned word** with `_system_proposals/withdraw_proposal`, in any namespace, freeing the name. It needs what coining needs.
+- **The plugin's onboard document has an `approvalGate` section:** which namespaces are gated, whether new namespaces wait, the approve capability, and the three mutations.
+
+### Changed
+
+- **API-visible: proposal records gain server-set fields.** `TypeProposal`, `FieldProposal` and `NamespaceProposal` gain `status` (`awaiting`, `applied`, `rejected`, `withdrawn`), `decidedBy`, `decidedAt` and `decisionReason`, and `NamespaceProposal` gains `gated`. A client write naming one is refused `client_supplied_server_field`. A proposal applied without the gate is stored with `status: "applied"`. `ActionProposal` gains the statuses `earned` and `withdrawn` and the fields `decidedBy` and `decidedAt`.
+- **A peer instance installs a namespace another instance announced only once it has read the control plane,** gated or not. When the read fails it installs nothing, emits `_system_proposals.cluster_skip_invalid`, and picks the namespace up at its next boot. When that read fails for a namespace it already holds ungated, a host with the gate configured gates it; a host with no gate config reads again before the next proposal, direct write of a proposal record or word promotion there, and refuses that call `store_busy` while it still cannot.
+- **`propose_namespace` resumes the oldest of several stranded records for a name,** by `createdAt`. Before, when more than one unapplied record from the same key held a name, which one it read was unspecified.
+- **API-visible: the store-admin routes write only `proposedReason` on proposal records.** `POST /substrate/v1/_system/backfill-field` and `/normalise-vocab` refuse every other field of a `TypeProposal`, `FieldProposal`, `NamespaceProposal` or `ActionProposal` with 403 `forbidden_field`, for every caller, admin included. The `substrate backfill-field` CLI exits 2 on that refusal.
+
+### Fixed
+
+- **The proposal record types keep their write checks.** A stored proposal naming `TypeProposal` or `FieldProposal` no longer reinstalls that type from its index options at boot, from a peer's notice or through `propose_index`. `propose_index` `add` and `orderedBy` on those types are refused `index_on_code_defined_type`.
+
 ## 1.0.0 (2026-12-06)
 
 The first stable release. The code is the same as 1.0.0-beta.24's. It publishes to npm's `latest` tag, which until now held a 0.0.0 placeholder, so `npm i @mnmal-ai/substrate` installs it with no `@next`. From here on, versions follow semver: the [Stability](README.md#stability) promises made at 1.0.0-beta.1 still hold, and a breaking change waits for 2.0.0.

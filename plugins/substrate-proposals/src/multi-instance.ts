@@ -35,13 +35,15 @@ import { isProposableNamespace } from './control-plane.js';
 import { ensureStorageAfterCommit } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import type { FieldSpecJson } from './field-spec-json.js';
+import { hasGatedRow, isLiveProposal, LIVE_NAMESPACE, LIVE_PROPOSAL } from './gate.js';
 import { defineProposalTypes } from './namespace.js';
 import { CLUSTER_CHANNEL } from './propose-namespace-resolver.js';
 import type { RegistryStore } from './registry-store.js';
-import { isLiveProposal } from './row-lock.js';
 
 /** A TypeProposal row as `applyTypeProposal` takes it; its actions are checked there. */
-function storedType(row: Row): Pick<ApplyTypeProposalArgs, 'typeName' | 'fields' | 'actions'> {
+export function storedType(
+  row: Row
+): Pick<ApplyTypeProposalArgs, 'typeName' | 'fields' | 'actions'> {
   return {
     typeName: row.typeName as string,
     fields: storedSpec(row, 'fieldsJson') as Record<string, FieldSpecJson>,
@@ -69,7 +71,10 @@ function typeSkipped(row: Row): ProposalError {
  *   string, as `JSON.parse` would read an array as its joined elements
  * @throws SyntaxError when it is not JSON
  */
-function storedSpec(row: Row, param: 'fieldsJson' | 'fieldSpecJson' | 'actionsJson'): unknown {
+export function storedSpec(
+  row: Row,
+  param: 'fieldsJson' | 'fieldSpecJson' | 'actionsJson'
+): unknown {
   const json = row[param];
   if (typeof json !== 'string') {
     throw new ProposalError('invalid_field_spec', `stored '${param}' is not a string`, { param });
@@ -272,13 +277,7 @@ export async function reconcileNamespace(args: ReconcileArgs): Promise<void> {
 
   // TypeProposals first so field additions find their types.
   const typeRows = await binding.dataset.read('TypeProposal', {
-    where: {
-      AND: [
-        { applied: { eq: true } },
-        { supersededByCode: { eq: false } },
-        { archived: { eq: false } }
-      ]
-    },
+    where: LIVE_PROPOSAL,
     // Oldest first by the server-set createdAt, which no caller can write: the first
     // registration of a name wins, so the original definition does.
     orderBy: [{ createdAt: 'asc' }],
@@ -306,13 +305,7 @@ export async function reconcileNamespace(args: ReconcileArgs): Promise<void> {
   }
 
   const fieldRows = await binding.dataset.read('FieldProposal', {
-    where: {
-      AND: [
-        { applied: { eq: true } },
-        { supersededByCode: { eq: false } },
-        { archived: { eq: false } }
-      ]
-    },
+    where: LIVE_PROPOSAL,
     // Oldest first, so successive narrowings of one field land in order.
     orderBy: [{ appliedAt: 'asc' }],
     limit: 10000
@@ -387,6 +380,8 @@ export interface InstallHotAddedNamespaceArgs {
   registryStore: RegistryStore;
   engine: EngineHandle;
   edges: EdgesStore;
+  /** True for a namespace approved under `gateNewNamespaces`: its proposals await approval. */
+  gated?: boolean;
   /**
    * Optional callback the plugin uses to register `propose_type` /
    * `propose_field` mutations onto the new ns's registry. Closed over the
@@ -444,6 +439,8 @@ export function installHotAddedNamespace(args: InstallHotAddedNamespaceArgs): vo
     };
     args.registryStore.set(args.ns, binding);
   }
+  // Never cleared here: a binding gated once stays gated.
+  if (args.gated === true) binding.gated = true;
   const registry = skipRegistered(binding.registry);
   defineProposalTypes(
     args.ns,
@@ -486,6 +483,8 @@ function skipRegistered(registry: Registry): Registry {
 }
 
 export interface SetupClusterListenerArgs {
+  /** Where the NamespaceProposal rows a message is checked against live. */
+  controlNamespace: string;
   proposeCapability?: string;
   /** Capability that writes to a proposal row's indexes need; see `proposeToWrite`. */
   indexCapability?: string;
@@ -531,10 +530,52 @@ export interface SetupClusterListenerArgs {
  * `_system_proposals.cluster_skip_no_dataset` via `args.metric`.
  * Throwing in a NOTIFY handler tears down the LISTEN connection, so a metric
  * is the only way to surface this without losing the listener.
+ *
+ * The message is checked against the control plane. A host with
+ * `gateNewNamespaces` installs the ns only when a live NamespaceProposal row
+ * stands behind it (else `_system_proposals.cluster_skip_not_live`); any other
+ * host installs it whatever the rows say. Either installs it gated when any
+ * row for it, an archived one included, is gated. When the control plane
+ * cannot be read, nothing is installed (`_system_proposals.cluster_skip_invalid`)
+ * and the next boot's reconcile picks the ns up.
+ *
+ * A message for a hot-added ns already installed ungated sets its binding
+ * gated when a row for it is gated. When the control plane cannot be read, a
+ * host with the gate configured (`gatedNamespaces` or `gateNewNamespaces`)
+ * sets it gated too (fail closed). A host with no gate config marks the
+ * binding `gateUnread` instead: the next call that asks whether the namespace
+ * is gated reads its rows again first, and is refused `store_busy` while they
+ * still cannot be read (`RegistryStore.isGatedNow`). Either emits
+ * `_system_proposals.cluster_skip_invalid`. Nothing here un-gates a binding.
+ * A binding gated by a failed read stays gated until restart, unless a later
+ * `propose_namespace` on this host adopts it first: adopting a gated binding
+ * stores `gated: true` on the row, which keeps the namespace gated from then
+ * on.
  */
 export async function setupClusterNamespaceListener(args: SetupClusterListenerArgs): Promise<void> {
+  const control = (): Dataset => args.registryStore.getBinding(args.controlNamespace).dataset;
+  const skip = (ns: string, err: unknown): void =>
+    args.metric?.('_system_proposals.cluster_skip_invalid', {
+      ns,
+      error: err instanceof Error ? err.message : String(err)
+    });
   await args.pubsub.listen(CLUSTER_CHANNEL, async (ns) => {
-    if (args.registryStore.has(ns)) return;
+    if (args.registryStore.has(ns)) {
+      const held = args.registryStore.getBinding(ns);
+      if (held.hotAdded === true && held.gated !== true) {
+        try {
+          if (await hasGatedRow(control(), ns)) held.gated = true;
+          held.gateUnread = false;
+        } catch (err) {
+          // Fail closed where a gate is configured: gated until restart, or for good once an
+          // adoption here stores it on the row. Elsewhere the next call that asks settles it.
+          if (args.registryStore.gate.configured) held.gated = true;
+          else held.gateUnread = true;
+          skip(ns, err);
+        }
+      }
+      return;
+    }
     const dataset = args.datasetFor(ns);
     if (dataset === undefined) {
       // Peer added a ns this host can't see locally — host misconfiguration.
@@ -543,12 +584,20 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
       return;
     }
     try {
+      if (
+        args.registryStore.gate.gateNewNamespaces &&
+        !(await holdsRow(control(), { AND: [{ ns: { eq: ns } }, LIVE_NAMESPACE] }))
+      ) {
+        args.metric?.('_system_proposals.cluster_skip_not_live', { ns });
+        return;
+      }
       installHotAddedNamespace({
         ns,
         dataset,
         registryStore: args.registryStore,
         engine: args.engine,
         edges: args.edges,
+        gated: await hasGatedRow(control(), ns),
         ...(args.proposeCapability !== undefined && { proposeCapability: args.proposeCapability }),
         ...(args.indexCapability !== undefined && { indexCapability: args.indexCapability }),
         ...(args.dropCapability !== undefined && { dropCapability: args.dropCapability }),
@@ -557,12 +606,15 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
         })
       });
     } catch (err) {
-      args.metric?.('_system_proposals.cluster_skip_invalid', {
-        ns,
-        error: err instanceof Error ? err.message : String(err)
-      });
+      skip(ns, err);
     }
   });
+}
+
+/** Whether `control` holds a NamespaceProposal row matching `where`. */
+async function holdsRow(control: Dataset, where: WhereClause): Promise<boolean> {
+  const { rows } = await control.read('NamespaceProposal', { where, limit: 1 });
+  return rows.length > 0;
 }
 
 export interface ReconcileClusterArgs {
@@ -602,7 +654,7 @@ export interface ReconcileClusterArgs {
 export async function reconcileClusterNamespaces(args: ReconcileClusterArgs): Promise<string[]> {
   const controlBinding = args.registryStore.getBinding(args.controlNamespace);
   const rows = await controlBinding.dataset.read('NamespaceProposal', {
-    where: { AND: [{ applied: { eq: true } }, { archived: { eq: false } }] },
+    where: LIVE_NAMESPACE,
     limit: 10000
   });
   const added: string[] = [];
@@ -628,6 +680,7 @@ export async function reconcileClusterNamespaces(args: ReconcileClusterArgs): Pr
         registryStore: args.registryStore,
         engine: args.engine,
         edges: args.edges,
+        gated: await hasGatedRow(controlBinding.dataset, ns),
         ...(args.proposeCapability !== undefined && { proposeCapability: args.proposeCapability }),
         ...(args.indexCapability !== undefined && { indexCapability: args.indexCapability }),
         ...(args.dropCapability !== undefined && { dropCapability: args.dropCapability }),
@@ -738,9 +791,7 @@ export async function setupClusterDropListener(args: SetupClusterDropListenerArg
     try {
       const control = registryStore.getBinding(args.controlNamespace).dataset;
       const standing = await control.read('NamespaceProposal', {
-        where: {
-          AND: [{ ns: { eq: ns } }, { archived: { eq: false } }, { applied: { eq: true } }]
-        },
+        where: { AND: [{ ns: { eq: ns } }, LIVE_NAMESPACE] },
         limit: 1
       });
       if (standing.rows.length > 0) {
