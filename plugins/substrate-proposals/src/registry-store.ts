@@ -35,10 +35,12 @@ export interface NamespaceBinding {
   /** True when approving a proposal for this namespace is required before it applies. */
   gated?: boolean;
   /**
-   * True when the cluster listener could not read whether this namespace is
-   * gated; {@link RegistryStore.isGatedNow} reads it again before answering.
+   * Set when the cluster listener could not read whether this namespace is
+   * gated, to a fresh object on every failed read so one failure is never
+   * mistaken for another; {@link RegistryStore.isGatedNow} reads it again
+   * before answering.
    */
-  gateUnread?: boolean;
+  gateUnread?: object | undefined;
   /** The propose_namespace attempt that may still undo this binding on rollback. */
   claim?: object;
 }
@@ -68,13 +70,15 @@ export class RegistryStore {
   /**
    * Whether `ns` is gated, as `gate.isGated` answers once a binding marked
    * `gateUnread` is settled: its NamespaceProposal rows are read again, the
-   * binding is gated when one of them is, and the mark is cleared.
+   * binding is gated when one of them is, and the mark is cleared unless a
+   * newer failed read raised it meanwhile. A binding already gated is not read.
    *
    * @throws ResolverFrameError `store_busy` when the rows still cannot be read; the mark stays
    */
   async isGatedNow(ns: string): Promise<boolean> {
     const binding = this.bindings.get(ns);
-    if (binding?.gateUnread === true) {
+    // A read that began before a newer failed one proves nothing about it, so read again.
+    for (let mark = binding?.gateUnread; binding && mark && binding.gated !== true; ) {
       let gated: boolean;
       try {
         gated = await hasGatedRow(this.getBinding(CONTROL_NAMESPACE).dataset, ns);
@@ -86,7 +90,8 @@ export class RegistryStore {
         );
       }
       if (gated) binding.gated = true;
-      binding.gateUnread = false;
+      if (binding.gateUnread === mark) binding.gateUnread = undefined;
+      mark = binding.gateUnread;
     }
     return this.gate.isGated(ns);
   }
