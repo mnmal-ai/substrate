@@ -28,8 +28,8 @@ Changes are additive, with one exception: `propose_field` with a `valueMap` narr
 Words for an existing type are coined with `define Type.name field=value …` in an `act` sketch (see [`docs/act.md`](../../docs/act.md#coining-actions)). A coined word is usable only by its proposer until 5 committed uses, at least an hour apart, promote it; in a gated namespace it then waits for approval (see [Approval gate](#approval-gate)). Each is stored as an `ActionProposal` record in `_system_proposals`.
 
 - **Opting an agent in.** Add `_system_proposals` with `mutate` to the agent's key, by invite or key patch. It also needs `mutate` on the namespace of the target type. A `'*'` grant covers `_system_proposals`, so a key with `'*'` and `mutate` can coin with no opt-in, and one with `'*'` and `read` can read every `ActionProposal`. Grant `read` on `_system_proposals` to operators only, because it shows every `ActionProposal` (target type, sketch and proposer) across namespaces.
-- **Veto and retire.** Archive the `ActionProposal` record. This needs `admin` in the word's target namespace. Archiving a pending word vetoes it, and archiving a published one retires it. The name stays closed on that type. Other client writes to the record are refused.
-- **Withdraw.** The coiner takes back its own pending word with `_system_proposals/withdraw_proposal` and the record's `id`, which needs what coining needs. The record ends `withdrawn` and the name is free again. A published word is not withdrawn; it is retired.
+- **Veto and retire.** Archive the `ActionProposal` record. This needs `admin` in the word's target namespace. Archiving a pending or earned word vetoes it, and archiving a published one retires it. The name stays closed on that type. Other client writes to the record are refused.
+- **Withdraw.** The coiner takes back its own pending or earned word with `_system_proposals/withdraw_proposal` and the record's `id`, which needs what coining needs. The record ends `withdrawn` and the name is free again. A published word is not withdrawn; it is retired.
 - **Caps.** 10 published coined words per type, 20 pending per proposer per namespace, and a pending word lapses after 30 days unused.
 
 ## Approval gate
@@ -127,12 +127,26 @@ Each step below is one `mutate` frame (`POST /substrate/v1/mutate`, or the MCP `
 
 The row comes back with `status: "awaiting"` and `applied: false`. `app/createShipment` does not exist yet: a call to it is refused `unknown_name`.
 
-**2. `owner-b` reviews what is waiting.**
+**2. `owner-b` reviews what is waiting.** Nothing notifies approvers, so they poll. Types and fields wait in the namespace:
 
 ```json
 { "app/TypeProposal": {
     "params": { "where": { "status": { "eq": "awaiting" } } },
-    "fields": { "id": true, "typeName": true, "fieldsJson": true, "proposedBy": true, "proposedReason": true } } }
+    "fields": { "id": true, "typeName": true, "fieldsJson": true, "proposedBy": true, "proposedReason": true } },
+  "app/FieldProposal": {
+    "params": { "where": { "status": { "eq": "awaiting" } } },
+    "fields": { "id": true, "targetType": true, "fieldName": true, "fieldSpecJson": true, "proposedBy": true, "proposedReason": true } } }
+```
+
+New namespaces and earned words wait on the control plane, which needs `read` on `_system_proposals`:
+
+```json
+{ "_system_proposals/NamespaceProposal": {
+    "params": { "where": { "status": { "eq": "awaiting" } } },
+    "fields": { "id": true, "ns": true, "proposedBy": true, "proposedReason": true } },
+  "_system_proposals/ActionProposal": {
+    "params": { "where": { "status": { "eq": "earned" } } },
+    "fields": { "id": true, "targetNamespace": true, "targetType": true, "name": true, "declJson": true } } }
 ```
 
 **3. `owner-b` approves it,** with the `id` from step 1 or 2.
@@ -170,6 +184,7 @@ The row reads `status: "withdrawn"` and the name is free. `owner-b` could not ha
 - **Keys, not people.** The gate proves that a second key approved, never that a second person did. Whoever holds both a proposing key and an approving key can approve their own work.
 - **Every host sharing a store must be configured alike.** Set `gatedNamespaces`, `gateNewNamespaces` and the capabilities the same way on every instance. An instance without the gate, whether by a config split or because it still runs an older plugin during a rolling deploy, applies proposals at once and promotes coined words by use; the gated instances then install what it applied.
 - **Nothing un-gates a namespace born gated.** Turning `gateNewNamespaces` off does not, and no client write to its record can. `drop_namespace` is the only way to remove its record. The one exception is the operator's config: listing such a namespace in `ownedNamespaces` makes it a configured namespace, gated only if `gatedNamespaces` lists it too.
+- **A key holding admin everywhere can drop the records themselves.** `drop_type` on the control plane's `NamespaceProposal` deletes every namespace record; after a restart, a re-proposal brings a namespace that was born gated back ungated.
 - **A namespace taken off `gatedNamespaces`** applies new proposals at once. Its awaiting proposals stay awaiting, and can still be approved, rejected or withdrawn; boot never applies them while they wait. Its earned words stay frozen until approved, vetoed or withdrawn, and keep counting against their coiner's limit of 20 pending words.
 - **Words in namespaces the plugin does not own.** `gatedNamespaces` may name a namespace defined in code, and words coined on its types are then gated. At boot the plugin still logs that `gatedNamespaces` names a namespace that is not owned or hot-added; that warning is true of types and fields only. `"*"` gates words in every namespace.
 - **The `define` reply** still says a new word goes public after 5 uses an hour apart. In a gated namespace it waits as `earned` instead.

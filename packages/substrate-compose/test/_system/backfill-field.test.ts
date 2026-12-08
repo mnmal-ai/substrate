@@ -202,7 +202,7 @@ describe('backfillFieldRoute', () => {
     }
   );
 
-  it('still writes another field of a proposal record for a caller with admin everywhere', async () => {
+  it('writes proposedReason, the one field it may, of a proposal record for a caller with admin everywhere', async () => {
     storeAdmin = true;
     const res = await handler(
       req({

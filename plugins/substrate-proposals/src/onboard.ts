@@ -354,6 +354,10 @@ export function buildOnboardBody(
 }
 
 /** The onboard section for the approval gate `gate` configures. */
+const BORN_GATED =
+  'A namespace approved while new namespaces were gated stays gated, whatever the config ' +
+  'says now, and gatedNamespaces does not list it.';
+
 function approvalGateOf(gate: GateConfig): OnboardBody['approvalGate'] {
   const listed = gate.gatedNamespaces ?? [];
   const newNamespacesWait = gate.gateNewNamespaces ?? false;
@@ -367,9 +371,11 @@ function approvalGateOf(gate: GateConfig): OnboardBody['approvalGate'] {
         'When newNamespacesWait, propose_namespace waits the same way, and a namespace it adds ' +
         'is gated from birth. A coined word in a gated namespace that earns promotion waits as ' +
         '`earned`, still yours alone, until it is approved. A waiting proposal holds its name: ' +
-        'read its row by id to see its status, and do not propose the name again.'
+        'read its row by id to see its status, and do not propose the name again. ' +
+        BORN_GATED
       : 'Off: proposals apply at once, with status `applied`. The mutations below still decide ' +
-        'any proposal an earlier gated run left `awaiting`.',
+        'any proposal an earlier gated run left `awaiting`. ' +
+        BORN_GATED,
     gatedNamespaces: listed.includes('*') ? 'every namespace' : listed,
     newNamespacesWait,
     approveCapability,
@@ -377,7 +383,10 @@ function approvalGateOf(gate: GateConfig): OnboardBody['approvalGate'] {
       approve_proposal: {
         summary:
           'Apply an awaiting proposal, or publish an earned word. Needs the approve capability ' +
-          'where the change lands. The key that proposed it is refused, whatever it holds.',
+          'where the change lands. The key that proposed it is refused, whatever it holds. ' +
+          'Nothing notifies approvers, so poll: rows with status `awaiting` in <ns>/TypeProposal ' +
+          `and <ns>/FieldProposal, and in ${CONTROL_NAMESPACE}/NamespaceProposal (needs read in ${CONTROL_NAMESPACE}); ` +
+          `words with status \`earned\` in ${CONTROL_NAMESPACE}/ActionProposal.`,
         frameKey:
           '<ns>/approve_proposal for a TypeProposal or FieldProposal in <ns>; ' +
           `${CONTROL_NAMESPACE}/approve_proposal for a NamespaceProposal (capability checked in ` +

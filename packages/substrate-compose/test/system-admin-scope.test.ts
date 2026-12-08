@@ -59,7 +59,7 @@ describe('_system write routes', () => {
     const control = '_system_proposals';
     const type = { namespace: control, type: 'NamespaceProposal', confirm: 'NamespaceProposal' };
     const whole = { namespace: control, confirm: control };
-    // A field outside the liveness and decision fields, which no caller may write there.
+    // `proposedReason` is the one proposal field these routes write, so a 403 here is the scope check's.
     const field = { namespace: control, type: 'NamespaceProposal', field: 'proposedReason' };
     for (const [route, target] of [
       ['drop-type', type],

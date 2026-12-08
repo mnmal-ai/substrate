@@ -30,11 +30,30 @@ describe('the onboard body and the approval gate', () => {
     expect(body.approvalGate.approveCapability).toBe('review');
   });
 
-  it('with no gate, says proposals apply at once', () => {
+  it('with no gate, says proposals apply at once, except in a namespace born gated', () => {
+    const on = buildOnboardBody(['app'], { gatedNamespaces: ['app'] }).approvalGate.summary;
     for (const body of [buildOnboardBody(['app']), buildOnboardBody(['app'], {})]) {
       expect(body.approvalGate.gatedNamespaces).toEqual([]);
       expect(body.approvalGate.newNamespacesWait).toBe(false);
       expect(body.approvalGate.summary).toContain('apply at once');
+      expect(body.approvalGate.summary).not.toBe(on);
+      expect(on).not.toContain('apply at once');
+      for (const summary of [on, body.approvalGate.summary]) {
+        expect(summary).toContain('stays gated');
+      }
+    }
+  });
+
+  it('tells approvers where waiting proposals are, since nothing notifies them', () => {
+    const approve = buildOnboardBody(['app'], { gatedNamespaces: ['app'] }).approvalGate.mutations
+      .approve_proposal.summary;
+    for (const where of [
+      '<ns>/TypeProposal',
+      '<ns>/FieldProposal',
+      '_system_proposals/NamespaceProposal',
+      '_system_proposals/ActionProposal'
+    ]) {
+      expect(approve).toContain(where);
     }
   });
 });

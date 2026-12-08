@@ -159,7 +159,9 @@ export function toolTable(endpoint: string): ToolEntry[] {
           'Propose a brand-new type in an owned namespace. The plugin writes a ' +
           'TypeProposal record and registers the type + autoCRUD surface (createX, ' +
           'getX, updateX, deleteX) at runtime — future queries/mutations against ' +
-          'this type succeed immediately. Requires the `substrate.propose` capability. ' +
+          'this type succeed immediately. In a gated namespace the reply has ' +
+          '`status: "awaiting"` and nothing applies until `approve_proposal`. ' +
+          'Requires the `substrate.propose` capability. ' +
           'Use `propose_field` to extend an existing type; this tool rejects ' +
           'if the type already exists (structured error code `type_already_proposed` ' +
           'or `type_already_exists`).',
@@ -217,8 +219,9 @@ export function toolTable(endpoint: string): ToolEntry[] {
           'evolution AND for declaring edges (propose a crossRef field to model ' +
           'a relationship, including cross-namespace edges). Idempotent on exact ' +
           'spec match; rejects with `destructive_change_required` if a field of ' +
-          'the same name exists with a different spec. Requires the `substrate.propose` ' +
-          'capability.',
+          'the same name exists with a different spec. In a gated namespace the reply ' +
+          'has `status: "awaiting"` and nothing applies until `approve_proposal`. ' +
+          'Requires the `substrate.propose` capability.',
         inputSchema: {
           namespace: z
             .string()
