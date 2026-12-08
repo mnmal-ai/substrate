@@ -52,6 +52,39 @@ async function setup() {
 
 const LATER = new Date(Date.now() - 1000).toISOString();
 
+describe('_system key interceptors — kid and name text', () => {
+  it('createKey refuses a kid or a name holding a control or bidi character', async () => {
+    const { create, store } = await setup();
+    await expect(create('ops\u001b[2K\u001b[1A')).rejects.toMatchObject({ code: 'invalid_kid' });
+    await expect(create('ops\nadmin@test')).rejects.toMatchObject({ code: 'invalid_kid' });
+    await expect(create('ci@test', { name: 'claude\u202enimda' })).rejects.toMatchObject({
+      code: 'invalid_key_name'
+    });
+    await expect(create('ci@test', { name: 'x'.repeat(129) })).rejects.toMatchObject({
+      code: 'invalid_key_name'
+    });
+    expect((await store.read('Key', {})).rows).toHaveLength(0);
+  });
+
+  it('updateKey refuses such a new name, and leaves a write that sets no name alone', async () => {
+    const { call, create, store } = await setup();
+    await create('root@test');
+    const row = await create('ci@test', { capabilities: 'read' });
+    // A row stored before the rule: its name is not re-checked by a later write.
+    await store.write('Key', [{ ...row, name: 'old\u200bname' }], {
+      identity: { kind: 'agent', id: 'seed' },
+      now: new Date()
+    });
+    await expect(call('updateKey', { id: row.id, name: 'ci\u0007' })).rejects.toMatchObject({
+      code: 'invalid_key_name'
+    });
+    await expect(
+      call('updateKey', { id: row.id, capabilities: 'read,mutate' })
+    ).resolves.toBeDefined();
+    await expect(call('updateKey', { id: row.id, name: 'CI runner' })).resolves.toBeDefined();
+  });
+});
+
 describe('_system key interceptors — lockout guard', () => {
   it('refuses updateManyKey and deleteManyKey: by filter would skip every guard here', async () => {
     const { call, create, keyRegistry } = await setup();

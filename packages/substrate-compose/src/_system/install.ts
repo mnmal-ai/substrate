@@ -23,7 +23,9 @@
  * (`unsupported_algorithm`), is HS256 (`hmac_not_allowed`), is outside the
  * deployment's accepted set (`algorithm_not_accepted`), or does not match the
  * PEM (`algorithm_key_mismatch`); a private-key PEM is `invalid_public_key` and
- * an RSA key under 2048 bits is `weak_public_key`. The engine surfaces each as
+ * an RSA key under 2048 bits is `weak_public_key`. The same pre-write refuses
+ * a kid or a name that `keyTextProblem` names (`invalid_kid`,
+ * `invalid_key_name`). The engine surfaces each as
  * an envelope error with that `code` (HTTP 200, `envelope.errors`), rather than
  * the generic `resolver_error` a plain Error would produce. Done in a resolver
  * pre-write rather than a policy because the check is value-dependent
@@ -64,7 +66,13 @@ import type {
 import { createKeyedMutex } from '@mnmal-ai/substrate-types';
 import type { StoreProfileName } from '../advisor/profiles.js';
 import { type CreateKeyRegistryOptions, createKeyRegistry, type KeyRegistry } from './registry.js';
-import { grantProblem, kidProblem, MIN_RSA_MODULUS_BITS, readPublicKey } from './routes/shared.js';
+import {
+  grantProblem,
+  keyTextProblem,
+  kidProblem,
+  MIN_RSA_MODULUS_BITS,
+  readPublicKey
+} from './routes/shared.js';
 import {
   ADVISOR_STATE_FIELDS,
   ADVISOR_STATE_TYPE,
@@ -406,6 +414,20 @@ function assertRevokedAtNotFuture(params: ResolverArgs['params']): void {
 }
 
 /**
+ * Refuses a `Key` write whose kid or name `keyTextProblem` names. A create
+ * checks both; an update checks a name it sets, and a kid never changes. Runs
+ * before the write, so every path to the store shares the rule the routes apply.
+ */
+function assertKeyText(params: ResolverArgs['params'], creating: boolean): void {
+  const kid = creating ? keyTextProblem('kid', params?.kid) : null;
+  if (kid !== null) throw new ResolverFrameError('invalid_kid', `Key: ${kid}`, { field: 'kid' });
+  const name = params?.name === undefined ? null : keyTextProblem('name', params.name);
+  if (name !== null) {
+    throw new ResolverFrameError('invalid_key_name', `Key: ${name}`, { field: 'name' });
+  }
+}
+
+/**
  * Refuses a `Key` write whose algorithm is missing, unknown, symmetric, outside
  * the deployment's accepted set, or does not match the PEM's key type. Runs
  * inside the autoCRUD resolver's tx, so the throw rolls back the frame.
@@ -648,6 +670,7 @@ export async function installSystemNamespace(
   const keyInterceptors: Record<string, (base: AutoCrudResolver) => AutoCrudResolver> = {
     createKey: (base) =>
       lockedKeyWrite(async (ctx: RequestContext, args: ResolverArgs) => {
+        assertKeyText(args.params, true);
         assertAllowedAlgorithm(args.params, opts.acceptedAlgorithms);
         assertGrantParses(args.params ?? {});
         assertRevokedAtNotFuture(args.params);
@@ -685,6 +708,7 @@ export async function installSystemNamespace(
       }),
     updateKey: (base) =>
       lockedKeyWrite(async (ctx: RequestContext, args: ResolverArgs) => {
+        assertKeyText(args.params, false);
         if (args.params?.publicKey !== undefined) return rekey(ctx, args, base);
         if (args.params?.kid !== undefined) {
           throw new Error('Key.kid is immutable; rotate or re-register instead of changing kid');
