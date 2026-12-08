@@ -213,14 +213,15 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
         policy
       });
 
-      // Deciding a NamespaceProposal or an earned coined word. Approve and
-      // reject check the approve capability in the resolver; withdraw is the
-      // proposer's, under the propose capability.
+      // Deciding a NamespaceProposal or a coined word. Each checks its right in
+      // the resolver: approve and reject the approve capability; withdraw, by
+      // the proposer only, the propose capability, or for a word what coining it needs.
       const controlDecide = {
         namespace: namespaceDeps,
         registryStore,
         layer: () => actionLayer,
-        now
+        now,
+        proposePolicy: policy
       };
       ctx.registry.register('approve_proposal', {
         kind: 'mutation',
@@ -232,8 +233,7 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       });
       ctx.registry.register('withdraw_proposal', {
         kind: 'mutation',
-        resolver: makeControlWithdrawResolver(controlDecide),
-        policy
+        resolver: makeControlWithdrawResolver(controlDecide)
       });
 
       // propose_index — index changes on any namespace's types, so it lives on

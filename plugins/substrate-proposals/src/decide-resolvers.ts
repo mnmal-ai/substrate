@@ -17,7 +17,10 @@
 
 import { resolveIdentity } from '@mnmal-ai/substrate-sdk';
 import {
+  checkIdentityGrant,
   type Dataset,
+  grantRefusal,
+  type Policy,
   type RegistryEntryResolver,
   type RequestContext,
   type ResolverArgs,
@@ -62,6 +65,8 @@ export interface ControlDecideDeps {
   layer: () => ProposalActionLayer | undefined;
   /** The plugin's clock, which a word's decision times come from, as its other times do. */
   now: () => Date;
+  /** The propose policy, which withdrawing a NamespaceProposal needs on the control plane. */
+  proposePolicy: Policy;
 }
 
 type Kind = 'TypeProposal' | 'FieldProposal' | 'NamespaceProposal' | 'ActionProposal';
@@ -484,10 +489,43 @@ async function withdrawWord(
 }
 
 /**
+ * What coining a word in `ns` needs, so what withdrawing one needs: `mutate`
+ * there, as `propose_action` checks (`mutate` on the control plane is the
+ * engine's own check of the frame).
+ *
+ * @returns the `policy_denied` refusal when the caller does not hold it, else undefined
+ */
+function coinDenial(ctx: RequestContext, ns: string): ResolverFrameError | undefined {
+  const gate = checkIdentityGrant(ctx.identity, ns, 'mutate');
+  if (gate.ok) return undefined;
+  return new ResolverFrameError(
+    'policy_denied',
+    `withdrawing a word needs what coining one does: ${grantRefusal(ns, gate)}`,
+    { required: `${ns}:mutate` }
+  );
+}
+
+/**
  * `_system_proposals/withdraw_proposal { id }` on a NamespaceProposal, or on a
- * pending or earned word by the key that coined it; the propose policy guards it.
+ * pending or earned word by the key that coined it. It carries no registry
+ * policy; before any lock, a word needs what coining it needs (read without a
+ * lock: its namespace never changes), and any other id the propose policy,
+ * refused as that policy refuses.
  */
 export function makeControlWithdrawResolver(deps: ControlDecideDeps): RegistryEntryResolver {
-  const home = controlHome(deps);
-  return withdrawIn(home, (ctx, held, row) => withdrawWord(deps, home, ctx, held, row));
+  return async (ctx, args) => {
+    const word = await wordOf(deps, args);
+    if (word !== undefined) {
+      const denied = coinDenial(ctx, String(word.targetNamespace));
+      if (denied !== undefined) throw denied;
+    } else {
+      const namespace = deps.namespace.controlNamespace;
+      const decision = deps.proposePolicy({ ...ctx, namespace }, args);
+      if (!decision.allow) {
+        throw new ResolverFrameError('policy_denied', decision.reason ?? 'policy denied');
+      }
+    }
+    const home = controlHome(deps, word === undefined ? ['NamespaceProposal'] : ['ActionProposal']);
+    return withdrawIn(home, (c, held, row) => withdrawWord(deps, home, c, held, row))(ctx, args);
+  };
 }

@@ -91,6 +91,22 @@ function scoped(id: string, grants: Record<string, string[]>): Ctx {
   return { identity: { id, tokenId: id, grants }, now: T0, headers: {}, meta: {} };
 }
 
+/** Writes on the control plane, but holds neither the propose capability nor `mutate` in app. */
+const NEITHER = scoped('neither', { [CP]: ['read', 'mutate'], app: ['read'] });
+/** Holds the propose capability, but cannot coin a word in app: no `mutate` there. */
+const PROPOSE_NOT_COIN = scoped('lab', {
+  [CP]: ['read', 'mutate', 'substrate.propose'],
+  app: ['read', 'substrate.propose']
+});
+/** How the propose policy refused a key without the propose capability, before words were withdrawn. */
+const NO_PROPOSE = (ns: string, key: string) => [
+  {
+    message: `requireCapability(substrate.propose): not granted in namespace '${ns}'`,
+    path: [key],
+    code: 'policy_denied'
+  }
+];
+
 /** The clock the plugin and every use read; each test starts it at T0. */
 const clock = { ms: T0.getTime() };
 beforeEach(() => {
@@ -117,6 +133,37 @@ function wordRow(name: string, over: Record<string, unknown> = {}): Record<strin
     archived: false,
     ...over
   };
+}
+
+/** A stored NamespaceProposal for `lab`, awaiting, by `proposedBy`. */
+function namespaceRecord(proposedBy: string): Record<string, unknown> {
+  return {
+    id: randomUUID(),
+    ns: 'lab',
+    proposedBy,
+    proposedAt: T0,
+    proposedReason: 'r',
+    applied: false,
+    appliedAt: null,
+    supersededByCode: false,
+    archived: false,
+    status: 'awaiting',
+    decidedBy: null,
+    decidedAt: null,
+    decisionReason: null,
+    gated: null
+  };
+}
+
+/** Every NamespaceProposal, TypeProposal and FieldProposal record, copied. */
+async function recordsIn(control: MemoryDataset, app: MemoryDataset): Promise<Row[]> {
+  const read = async (ds: MemoryDataset, type: string) =>
+    (await ds.read(type, { limit: 1000 })).rows.map((r) => ({ ...r }));
+  return [
+    ...(await read(control, 'NamespaceProposal')),
+    ...(await read(app, 'TypeProposal')),
+    ...(await read(app, 'FieldProposal'))
+  ];
 }
 
 /**
@@ -662,6 +709,120 @@ describe('withdrawing a word', () => {
       archived: false
     });
     expect(await act(await reboot(), PROPOSER, USE)).toMatchObject({ ok: true });
+  });
+
+  it('a key that can coin but not propose withdraws its own word, which frees the name', async () => {
+    const { engine, control } = await boot();
+    const record = await earned(engine, control, OTHER);
+    const env = await decide(engine, 'withdraw', OTHER, { id: record.id });
+    expect(env.errors).toBeUndefined();
+    expect(await word(control)).toMatchObject({
+      status: 'withdrawn',
+      archived: true,
+      decidedBy: 'other'
+    });
+    expect(await act(engine, OTHER, USE)).toMatchObject(unknownStart);
+    expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
+  });
+
+  it('a key that can coin but not propose is refused for anything but its own word, as before', async () => {
+    const lab = namespaceRecord('agent');
+    const { engine, control, app } = await boot(GATED, async (ds) => {
+      await ds.write('NamespaceProposal', [lab]);
+    });
+    expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
+    const theirs = (await word(control)) as Row;
+    const field = await engine.mutate({
+      ctx: PROPOSER,
+      frame: {
+        'app/propose_field': {
+          params: {
+            targetType: 'Task',
+            fieldName: 'owner',
+            fieldSpec: STRING,
+            proposedReason: 'r'
+          },
+          fields: { id: true }
+        }
+      }
+    });
+    const fieldId = (field.data?.['app/propose_field'] as Row | undefined)?.id;
+    expect(typeof fieldId).toBe('string');
+    const before = [await words(control), await recordsIn(control, app)];
+    const mine = await decide(engine, 'withdraw', OTHER, { id: theirs.id });
+    expect(mine.errors?.[0]?.code).toBe('not_proposer');
+    // On the control plane: a namespace proposal, a type and a field proposal, an unknown id, a short id.
+    const key = `${CP}/withdraw_proposal`;
+    for (const id of [lab.id, TASK, fieldId, randomUUID(), 3]) {
+      const env = await decide(engine, 'withdraw', OTHER, { id });
+      expect({ id, errors: env.errors }).toEqual({ id, errors: NO_PROPOSE(CP, key) });
+    }
+    // In app, where type and field proposals are withdrawn, as before.
+    for (const id of [TASK, fieldId, randomUUID()]) {
+      const env = await engine.mutate({
+        ctx: OTHER,
+        frame: { 'app/withdraw_proposal': { params: { id }, fields: { id: true } } }
+      });
+      expect({ id, errors: env.errors }).toEqual({
+        id,
+        errors: NO_PROPOSE('app', 'app/withdraw_proposal')
+      });
+    }
+    expect([await words(control), await recordsIn(control, app)]).toEqual(before);
+  });
+
+  it('a key with neither right is refused policy_denied for every id, before any lock', async () => {
+    // A word it coined before its grant lost `mutate` in app.
+    const own = wordRow('stop', { proposedBy: 'neither' });
+    const lab = namespaceRecord('neither');
+    const { engine, control } = await boot(GATED, async (ds) => {
+      await ds.write('ActionProposal', [own]);
+      await ds.write('NamespaceProposal', [lab]);
+    });
+    expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
+    const theirs = (await word(control)) as Row;
+    const before = await words(control);
+    const locks = vi.spyOn(control, 'withAdvisoryLock');
+    for (const id of [own.id, theirs.id]) {
+      const env = await decide(engine, 'withdraw', NEITHER, { id });
+      expect({ id, code: env.errors?.[0]?.code }).toEqual({ id, code: 'policy_denied' });
+      expect(env.errors?.[0]?.message).toContain("'app'");
+    }
+    const key = `${CP}/withdraw_proposal`;
+    for (const id of [lab.id, TASK, randomUUID(), 3]) {
+      const env = await decide(engine, 'withdraw', NEITHER, { id });
+      expect({ id, errors: env.errors }).toEqual({ id, errors: NO_PROPOSE(CP, key) });
+    }
+    expect(locks).not.toHaveBeenCalled();
+    expect(await words(control)).toEqual(before);
+  });
+
+  it('a key with the propose capability but not the coining right withdraws as before, but no word', async () => {
+    const mine = namespaceRecord('lab');
+    const theirs = namespaceRecord('agent');
+    const own = wordRow('stop', { proposedBy: 'lab' });
+    const { engine, control } = await boot(GATED, async (ds) => {
+      await ds.write('NamespaceProposal', [mine, theirs]);
+      await ds.write('ActionProposal', [own]);
+    });
+    const codes: Array<[unknown, string]> = [
+      [theirs.id, 'not_proposer'],
+      [TASK, 'not_found'],
+      [randomUUID(), 'not_found'],
+      [3, 'invalid_params'],
+      // A word needs what coining it needs, which this key lacks, its own word included.
+      [own.id, 'policy_denied']
+    ];
+    for (const [id, want] of codes) {
+      const code = (await decide(engine, 'withdraw', PROPOSE_NOT_COIN, { id })).errors?.[0]?.code;
+      expect({ id, code }).toEqual({ id, code: want });
+    }
+    expect(await word(control, 'stop')).toMatchObject({ status: 'pending', archived: false });
+    const env = await decide(engine, 'withdraw', PROPOSE_NOT_COIN, { id: mine.id });
+    expect(env.errors).toBeUndefined();
+    expect((await control.read('NamespaceProposal', { id: String(mine.id) })).rows[0]?.status).toBe(
+      'withdrawn'
+    );
   });
 
   it('a key that did not coin the word cannot withdraw it, whatever it holds', async () => {
