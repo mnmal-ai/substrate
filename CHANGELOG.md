@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.1.1 (2026-12-08)
+
+### Changed
+
+- **`@mnmal-ai/holomap-clusterer` moves from 0.2.1 to 0.2.2.** Recall's clustering gives the same assignments on ordinary input. Two differences can show: `nComponents` larger than the embedding width is now refused (`n_components 10 exceeds the input width 8`) where 0.2.1 accepted it, so an embedder narrower than the configured `nComponents` (default 10) needs that setting lowered; and an all-zero embedding row now sits at cosine distance 1 from every other row, which can move assignments in a run that contains one. Clusters record the new version in their provenance.
+
 ## 1.1.0 (2026-12-08)
 
 An opt-in approval gate for schema proposals. With it off, which is the default, proposals apply at once as before. Every instance that shares a store must use the same gate settings.

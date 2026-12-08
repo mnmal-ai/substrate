@@ -180,8 +180,8 @@ catalogs:
       specifier: 0.5.1
       version: 0.5.1
     '@mnmal-ai/holomap-clusterer':
-      specifier: 0.2.1
-      version: 0.2.1
+      specifier: 0.2.2
+      version: 0.2.2
     '@mnmal-ai/surface-core':
       specifier: 0.17.1
       version: 0.17.1
@@ -336,7 +336,7 @@ importers:
         version: 11.3.1
       '@mnmal-ai/holomap-clusterer':
         specifier: 'catalog:'
-        version: 0.2.1
+        version: 0.2.2
       '@modelcontextprotocol/sdk':
         specifier: 'catalog:'
         version: 1.32.2(zod@4.6.7)
@@ -1110,7 +1110,7 @@ importers:
     dependencies:
       '@mnmal-ai/holomap-clusterer':
         specifier: 'catalog:'
-        version: 0.2.1
+        version: 0.2.2
       postgres:
         specifier: 'catalog:'
         version: 4.1.1
@@ -1902,8 +1902,8 @@ packages:
       react:
         optional: true
 
-  '@mnmal-ai/holomap-clusterer@0.2.1':
-    resolution: {integrity: sha512-X3d4Zj0IQoliinQ6ajjZOMYJ5AyfXZZoaZxyTJWJWmxCNNN2ZbP/nnt8WLS/Ddbrs3WxdfreAyzGX9pDCAKxRQ==}
+  '@mnmal-ai/holomap-clusterer@0.2.2':
+    resolution: {integrity: sha512-86ny+zpN4LLhX0Ev9em8R5qCZpx8Xd265JBm0YlMRj2TrpVXHFJ1bKe9S9Zuc4tPAT/JzVKvDHZtBz5qPhwIMg==}
 
   '@mnmal-ai/surface-core@0.17.1':
     resolution: {integrity: sha512-re5ks4h9+Cv4s3aUIDeLtv9evmEhpNuYf+0XtldyEJCS+8NM1MU1TqKMSdqzV935LuqKxI03Eu8WhAzTqyFiPg==}
@@ -4981,7 +4981,7 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
-  '@mnmal-ai/holomap-clusterer@0.2.1': {}
+  '@mnmal-ai/holomap-clusterer@0.2.2': {}
 
   '@mnmal-ai/surface-core@0.17.1(ink@8.0.0(@types/react@19.3.3)(react@19.3.1))(react@19.3.1)':
     dependencies:
