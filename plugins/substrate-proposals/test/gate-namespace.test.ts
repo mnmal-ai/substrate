@@ -982,12 +982,12 @@ describe('peers and the cluster channels', () => {
     expect((await proposeType(b, 'lab', 'Other')).status).toBe('awaiting');
   });
 
-  it('a peer holding a namespace ungated gates it when a later message cannot read the control plane', async () => {
+  it('a host with the gate configured, holding a namespace ungated, gates it when a later message cannot read the control plane', async () => {
     const datasets = new MemoryDatasetRegistry();
     for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
     const pubsub = new Loopback();
     const metrics: Array<{ name: string; payload?: unknown }> = [];
-    const b = await instance(datasets, pubsub, {}, (name, payload) =>
+    const b = await instance(datasets, pubsub, { gatedNamespaces: ['app'] }, (name, payload) =>
       metrics.push({ name, payload })
     );
     // No row: B, not gating new namespaces, installs it ungated.
@@ -1004,6 +1004,33 @@ describe('peers and the cluster channels', () => {
       }
     ]);
     expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
+  });
+
+  it('a host with no gate config keeps its namespace ungated when its own message cannot read the control plane', async () => {
+    const datasets = new MemoryDatasetRegistry();
+    for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
+    const control = datasets.get(CP) as MemoryDataset;
+    const pubsub = new Loopback();
+    // The namespace's own announcement comes back to this host and finds the control plane unreadable.
+    const deliver = pubsub.notify.bind(pubsub);
+    vi.spyOn(pubsub, 'notify').mockImplementation(async (channel, payload) => {
+      if (channel === CLUSTER_CHANNEL) {
+        vi.spyOn(control, 'read').mockRejectedValueOnce(new Error('control plane unreachable'));
+      }
+      await deliver(channel, payload);
+    });
+    const metrics: Array<{ name: string; payload?: unknown }> = [];
+    const a = await instance(datasets, pubsub, {}, (name, payload) =>
+      metrics.push({ name, payload })
+    );
+    expect(await proposeNs(a)).toMatchObject({ status: 'applied', applied: true });
+    expect(metrics.filter((m) => m.name.includes('cluster_'))).toEqual([
+      {
+        name: '_system_proposals.cluster_skip_invalid',
+        payload: { ns: 'lab', error: 'control plane unreachable' }
+      }
+    ]);
+    expect((await proposeType(a, 'lab', 'Sample')).status).toBe('applied');
   });
 
   it('a drop message is ignored only while a live row stands behind the namespace', async () => {
