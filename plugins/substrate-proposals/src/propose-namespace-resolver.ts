@@ -60,7 +60,7 @@ import type { PubSub } from './config.js';
 import { isProposableNamespace } from './control-plane.js';
 import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
-import { BLOCKS_NAME, hasGatedRow, LIVE_NAMESPACE } from './gate.js';
+import { BLOCKS_NAME, hasGatedRow, LIVE_NAMESPACE, LIVE_STATUS } from './gate.js';
 import { type InstallHotAddedNamespaceArgs, installHotAddedNamespace } from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { Decision } from './propose-type-resolver.js';
@@ -231,13 +231,16 @@ function assertProposable(deps: ProposeNamespaceResolverDeps, ns: unknown): asse
  * A dropped namespace's name stays reserved: grants and invites name
  * namespaces by string, so a new namespace under an old name would hand the
  * old grantees its rows. A drop archives its NamespaceProposal rows, and so
- * does an archive by a holder of the drop capability; either retires the name.
+ * does an archive by a holder of the drop capability; either retires the
+ * name. Only a row whose status is live (applied, or none) does: an archived
+ * awaiting, rejected or withdrawn proposal never brought the namespace into
+ * being.
  *
  * @throws ProposalError `namespace_retired`
  */
 async function assertNotRetired(dataset: Dataset, ns: string): Promise<void> {
   const retired = await dataset.read('NamespaceProposal', {
-    where: { AND: [{ ns: { eq: ns } }, { archived: { eq: true } }] },
+    where: { AND: [{ ns: { eq: ns } }, { archived: { eq: true } }, LIVE_STATUS] },
     limit: 1
   });
   if (retired.rows.length > 0) {

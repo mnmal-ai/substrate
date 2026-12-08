@@ -340,6 +340,31 @@ describe('a new namespace under gateNewNamespaces', () => {
     expect((await stored(control, row.id))?.status).toBe('rejected');
   });
 
+  it.each(['awaiting', 'rejected', 'withdrawn'] as const)(
+    'an archived %s proposal does not retire the name, which never existed',
+    async (state) => {
+      const { engine, control } = await boot();
+      const row = await waiting(engine);
+      if (state === 'rejected') {
+        await decided(engine, 'reject', APPROVER, { id: row.id, reason: 'no' });
+      }
+      if (state === 'withdrawn') await decided(engine, 'withdraw', PROPOSER, { id: row.id });
+      const archive = await write(engine, ADMIN, 'updateNamespaceProposal', {
+        id: row.id,
+        archived: true
+      });
+      expect(archive.errors).toBeUndefined();
+      expect(await stored(control, row.id)).toMatchObject({ archived: true, status: state });
+      const again = await waiting(engine);
+      expect(again.id).not.toBe(row.id);
+      expect(await decided(engine, 'approve', APPROVER, { id: again.id })).toMatchObject({
+        status: 'applied',
+        gated: true
+      });
+      expect(engine.namespaceState('lab')).toBe('live');
+    }
+  );
+
   it('only its proposer withdraws it, and that frees the name', async () => {
     const { engine } = await boot();
     const row = await waiting(engine);
