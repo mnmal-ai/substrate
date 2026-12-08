@@ -26,6 +26,23 @@ export const MAX_TTL_MS = 30 * 86_400_000;
 export const DEFAULT_TTL_MS = 86_400_000;
 export const MAX_KEY_NAME = 128;
 
+/** Control characters, format characters (bidi controls, zero-width and other invisible marks) and line separators. */
+const NOT_DISPLAYABLE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
+/**
+ * Why `value` cannot be stored as a key's kid or name, or `null`. Both are shown to
+ * operators, so each is non-empty, at most `MAX_KEY_NAME` characters, and holds nothing
+ * that hides, reorders or breaks the text around it. `param` names the value in the message.
+ */
+export function keyTextProblem(param: string, value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0) return `${param} must be a non-empty string`;
+  if (value.length > MAX_KEY_NAME) return `${param} must be ${MAX_KEY_NAME} characters or fewer`;
+  if (NOT_DISPLAYABLE.test(value)) {
+    return `${param} must not contain control characters, bidi controls or zero-width characters`;
+  }
+  return null;
+}
+
 export type RegisterAlgorithm = KeyRowAlgorithm;
 
 // `_system` routes return `{ code, message }` rather than helpers.ts's

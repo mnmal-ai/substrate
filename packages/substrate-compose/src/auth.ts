@@ -524,7 +524,7 @@ function warnAlgMismatch(kid: string, tokenAlg: string, rowAlg: string): void {
   if (warnedAlgMismatch.has(id)) return;
   warnedAlgMismatch.add(id);
   process.stderr.write(
-    `[substrate] key '${kid}' is registered as ${rowAlg}, but a token naming it claims ${tokenAlg}; the token is refused.\n`
+    `[substrate] key ${JSON.stringify(kid)} is registered as ${rowAlg}, but a token naming it claims ${tokenAlg}; the token is refused.\n`
   );
 }
 
@@ -542,7 +542,7 @@ function rowGrant(record: KeyRecord): Grant | null {
     if (!warnedUnparseableGrant.has(record.kid)) {
       warnedUnparseableGrant.add(record.kid);
       process.stderr.write(
-        `[substrate] key '${record.kid}' is skipped because its stored grant does not parse: ${err instanceof Error ? err.message : String(err)}. Re-grant or revoke it.\n`
+        `[substrate] key ${JSON.stringify(record.kid)} is skipped because its stored grant does not parse: ${JSON.stringify(err instanceof Error ? err.message : String(err))}. Re-grant or revoke it.\n`
       );
     }
     return null;

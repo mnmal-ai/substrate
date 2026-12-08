@@ -202,6 +202,12 @@ export class FastifySubstrateServer implements SubstrateServer {
       (_req, body, done) => done(null, body)
     );
 
+    // Every response, including a 404, an error and a preflight, tells the browser to
+    // trust the declared content type rather than guess one from the body.
+    this.fastify.addHook('onRequest', async (_req, reply) => {
+      reply.header('x-content-type-options', 'nosniff');
+    });
+
     this.fastify.setErrorHandler((err: FastifyError, req, reply) => {
       this.invokeErrorHook(err, req);
       const statusCode = err.statusCode ?? 500;

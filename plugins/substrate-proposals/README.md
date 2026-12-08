@@ -21,6 +21,15 @@ On Postgres a proposed field gets no column on the request path. It is `pending`
 
 Changes are additive, with one exception: `propose_field` with a `valueMap` narrows an existing enum and first rewrites every stored value the map names. That path changes data as well as schema and cannot be undone by the plugin, so grant `substrate.propose` only to callers you would trust with a bulk update of the owned namespaces.
 
+## Names and text
+
+What a proposal may be called and may say is checked when it is proposed. Stored proposals are not re-checked on boot, so a record written before a rule still replays.
+
+- **Names.** A type or field name matches `[A-Za-z_][A-Za-z0-9_]*`. A new field name is at most 60 characters and may not be lower case ending in an underscore and eight hex characters.
+- **Look-alikes.** A new type name may not read as another type of the namespace, a new field name as another field of the type, or a newly coined word as another action or built-in verb of the type. Two names read alike when they differ only by case, or only in `I`, `l`, `1` (one group) and `O`, `0` (another): `AgentRuIe` beside `AgentRule`, `c0unt` beside `count`. The refusal is `invalid_params` and names the existing name. Proposing a name that already exists is answered as it always was. A type that waited for approval is checked again when approved.
+- **Reasons.** `proposedReason`, the `reason` of `approve_proposal` and `reject_proposal`, and the `reason` of `propose_index` are at most 2000 characters. Line breaks and tabs are allowed; other control characters, bidi controls and zero-width characters are refused with `invalid_params`.
+- **Enum values.** A proposed enum value or alias is a non-empty string of at most 200 characters with no control, bidi or zero-width characters (`invalid_field_spec`). The keys and targets of a `valueMap` meet the same rule (`invalid_params`).
+
 ## Actions
 
 `propose_type` takes an optional `actions` map beside `fields`, declared as code declares actions (`past`, `params`, `set`, `kind: 'create'`, `then`). They are published for every caller with the type, with no evidence period. A `then` target must be declared in code or born with a type, never a coined word. Archiving or rewriting a type that another type chains into is refused with `action_chained`.

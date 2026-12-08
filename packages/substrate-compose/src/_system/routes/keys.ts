@@ -25,7 +25,7 @@ import {
   badRequest,
   grantRefusal,
   type KeysRouteOptions,
-  MAX_KEY_NAME,
+  keyTextProblem,
   parseBody,
   parsePublicKeyInfo,
   type RegisterAlgorithm,
@@ -67,18 +67,17 @@ function validateKeysBody(raw: unknown, adminCapability: string): KeysBody | Sub
   }
   const b = raw as Record<string, unknown>;
 
-  if (typeof b.kid !== 'string' || b.kid.length === 0) {
-    return badRequest('invalid_kid', 'kid must be a non-empty string');
+  const kidProblem = keyTextProblem('kid', b.kid);
+  if (typeof b.kid !== 'string' || kidProblem !== null) {
+    return badRequest('invalid_kid', kidProblem ?? 'kid must be a non-empty string');
   }
   if (typeof b.publicKey !== 'string' || b.publicKey.length === 0) {
     return badRequest('invalid_public_key', 'publicKey must be a non-empty PEM string');
   }
   const name = b.name === undefined ? b.kid : b.name;
-  if (typeof name !== 'string' || name.length === 0) {
-    return badRequest('invalid_key_name', 'name must be a non-empty string');
-  }
-  if (name.length > MAX_KEY_NAME) {
-    return badRequest('invalid_key_name', `name must be ${MAX_KEY_NAME} characters or fewer`);
+  const nameProblem = keyTextProblem('name', name);
+  if (typeof name !== 'string' || nameProblem !== null) {
+    return badRequest('invalid_key_name', nameProblem ?? 'name must be a non-empty string');
   }
 
   // Omitted: the PEM's own key type decides.

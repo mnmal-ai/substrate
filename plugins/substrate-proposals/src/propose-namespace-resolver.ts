@@ -60,6 +60,7 @@ import type { PubSub } from './config.js';
 import { isProposableNamespace } from './control-plane.js';
 import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
+import { assertReasonText } from './field-spec-json.js';
 import { BLOCKS_NAME, hasGatedRow, LIVE_NAMESPACE, LIVE_STATUS } from './gate.js';
 import { type InstallHotAddedNamespaceArgs, installHotAddedNamespace } from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
@@ -101,6 +102,9 @@ export function makeProposeNamespaceResolver(
       throw new ProposalError('invalid_params', "'proposedReason' must be a string", {
         param: 'proposedReason'
       });
+    }
+    if (input.proposedReason !== undefined) {
+      assertReasonText('proposedReason', input.proposedReason);
     }
 
     // The caller's transaction, so the lock, reads and writes share its one

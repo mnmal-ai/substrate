@@ -142,4 +142,24 @@ describe('FastifySubstrateServer HTTP', () => {
     const res = await server.inject({ method: 'GET', path: '/items/42' });
     expect(JSON.parse(res.body?.toString() ?? '{}')).toEqual({ id: '42' });
   });
+
+  it('sends nosniff on a handled reply, a 404, a thrown error and a preflight', async () => {
+    const server = new FastifySubstrateServer({ cors: { origins: ['http://localhost:5173'] } });
+    server.route('GET', '/ping', async () => ({ status: 200, body: 'pong' }));
+    server.route('GET', '/boom', async () => {
+      throw new Error('kaboom');
+    });
+    const replies = [
+      await server.inject({ method: 'GET', path: '/ping' }),
+      await server.inject({ method: 'GET', path: '/nope' }),
+      await server.inject({ method: 'GET', path: '/boom' }),
+      await server.inject({
+        method: 'OPTIONS',
+        path: '/ping',
+        headers: { origin: 'http://localhost:5173', 'access-control-request-method': 'GET' }
+      })
+    ];
+    expect(replies.map((r) => r.status)).toEqual([200, 404, 500, 204]);
+    for (const res of replies) expect(res.headers?.['x-content-type-options']).toBe('nosniff');
+  });
 });

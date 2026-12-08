@@ -451,6 +451,23 @@ describe('propose_action (memory)', () => {
     expect(await records(w)).toHaveLength(1);
   });
 
+  it('refuses a new word that reads as a declared action or a built-in, naming it', async () => {
+    const like = (await proposeError(engine, w, 'agent-a', {
+      ...reopenParams(w),
+      name: 'cIose'
+    })) as { code?: string; message?: string };
+    expect(like.code).toBe('invalid_params');
+    expect(like.message).toContain("'close'");
+    expect(await propose(engine, w, 'agent-a', { ...reopenParams(w), name: 'c0unt' })).toBe(
+      'invalid_params'
+    );
+    expect(await records(w)).toEqual([]);
+    // The proposer's own word, defined again as it is, is still answered with its record.
+    expect(await propose(engine, w, 'agent-a', reopenParams(w))).toBe('ok');
+    expect(await propose(engine, w, 'agent-a', reopenParams(w))).toBe('ok');
+    expect(await records(w)).toHaveLength(1);
+  });
+
   it('keeps the count on an identical redefinition and resets it on a different one', async () => {
     expect(await as('agent-a', 'define Ticket.reopen reopened status=open')).toMatchObject({
       ok: true

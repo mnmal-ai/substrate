@@ -27,6 +27,7 @@ import { parseDirectoryFrame } from './keys.js';
 import {
   badRequest,
   type KeysRouteOptions,
+  keyTextProblem,
   parseBody,
   parsePublicKeyInfo,
   refuseUnhosted,
@@ -128,6 +129,11 @@ export function keyPatchRoute(engine: Engine, opts: KeysRouteOptions): HttpHandl
       }
       const weak = weakKeyResponse(info);
       if (weak !== null) return weak;
+    }
+    // The kid only selects a stored row here; a new name is written, so it is checked.
+    if (typeof b.name === 'string') {
+      const nameProblem = keyTextProblem('name', b.name);
+      if (nameProblem !== null) return badRequest('invalid_key_name', nameProblem);
     }
     const revoke = b.revoke === true;
     const adminCapability = opts.adminCapability ?? 'admin';

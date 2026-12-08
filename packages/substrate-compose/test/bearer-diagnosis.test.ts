@@ -178,6 +178,31 @@ describe('a registry key whose stored grant does not parse', () => {
       stderr.mockRestore();
     }
   });
+
+  it('writes a stored kid holding a line break as one log line', async () => {
+    const kid = 'ops\n[substrate] key rotated by admin';
+    const { privatePem, publicPem } = keypair();
+    const cfg: AuthConfig = {
+      keys: [],
+      keyRegistry: registry({
+        kid,
+        algorithm: 'EdDSA',
+        publicKey: publicPem,
+        namespaces: ['notes:'],
+        capabilities: ['read'],
+        revokedAt: null
+      })
+    };
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(await verifyBearerToken(mint(privatePem, validPayload(), kid), cfg)).toBeNull();
+      const lines = stderr.mock.calls.map(([line]) => String(line)).join('');
+      expect(lines).toContain('is skipped because');
+      expect(lines.trimEnd().split('\n')).toHaveLength(1);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
 });
 
 describe('an ML-DSA-44 token', () => {

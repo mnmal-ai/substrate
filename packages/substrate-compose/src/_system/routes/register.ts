@@ -21,7 +21,7 @@ import {
   algorithmMatchesKey,
   badRequest,
   base64Url,
-  MAX_KEY_NAME,
+  keyTextProblem,
   parseBody,
   parsePublicKeyInfo,
   type RegisterAlgorithm,
@@ -49,15 +49,9 @@ function validateRegisterBody(raw: unknown): RegisterBody | SubstrateResponse {
   if (typeof b.publicKey !== 'string' || b.publicKey.length === 0) {
     return badRequest('invalid_public_key', 'publicKey must be a non-empty PEM string');
   }
-  if (typeof b.keyName !== 'string' || b.keyName.length === 0) {
-    return badRequest('invalid_key_name', 'keyName must be a non-empty string');
-  }
-  if (b.keyName.length > MAX_KEY_NAME) {
-    return badRequest('invalid_key_name', `keyName must be ${MAX_KEY_NAME} characters or fewer`);
-  }
-  // A key's name is shown to operators, so it holds no control characters or line breaks.
-  if (/[\p{Cc}\u2028\u2029]/u.test(b.keyName)) {
-    return badRequest('invalid_key_name', 'keyName must not contain control characters');
+  const nameProblem = keyTextProblem('keyName', b.keyName);
+  if (typeof b.keyName !== 'string' || nameProblem !== null) {
+    return badRequest('invalid_key_name', nameProblem ?? 'keyName must be a non-empty string');
   }
   const algorithm = resolveAlgorithm(b.algorithm, b.publicKey);
   if (typeof algorithm !== 'string') return algorithm;

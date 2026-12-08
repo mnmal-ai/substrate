@@ -332,6 +332,22 @@ describe('propose_index (memory)', () => {
     expect(sneaker(engine)?.indexes).toBeUndefined();
   });
 
+  it('refuses a reason that is too long or holds an escape sequence', async () => {
+    const { engine } = await setup();
+    for (const reason of ['x'.repeat(2001), 'faster reads\u001b[2K']) {
+      const env = await proposeIndex(engine, {
+        namespace: NS,
+        type: 'Sneaker',
+        action: 'add',
+        declaration: { fields: ['brand'] },
+        reason
+      });
+      expect(code(env)).toBe('invalid_params');
+      expect(env.errors?.[0]?.message).toContain("'reason'");
+    }
+    expect(sneaker(engine)?.indexes).toBeUndefined();
+  });
+
   it('requires substrate.index, not substrate.propose', async () => {
     const { datasets, engine } = await setup();
     const env = await proposeIndex(

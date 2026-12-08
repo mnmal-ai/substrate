@@ -168,7 +168,7 @@ export async function embedAndStore(
       // succeed. Log + count so operators can diagnose.
       const id = typeof row.id === 'string' ? row.id : '<no-id>';
       process.stderr.write(
-        `${LOG_PREFIX} failed to embed ${opts.type} id=${id}: ${outcome.error}\n`
+        `${LOG_PREFIX} failed to embed ${opts.type} id=${JSON.stringify(id)}: ${JSON.stringify(outcome.error)}\n`
       );
       opts.stats?.recordFailure(id, outcome.error);
       return;
