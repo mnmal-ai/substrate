@@ -965,6 +965,8 @@ Proposal rows written directly through the engine meet the same rules, checked a
 
 **Capability gate.** Every propose mutation requires the `substrate.propose` capability (configurable via `proposeCapability`). This is the auditable line between agents that can extend the schema and agents that can only read and write data.
 
+**Approval gate (opt-in).** In a namespace listed in `gatedNamespaces`, a proposal is stored as `awaiting` and changes nothing until a different key holding `approveCapability` (`substrate.approve` by default) calls `approve_proposal`; `reject_proposal` and the proposer's `withdraw_proposal` close it and free its name. `gateNewNamespaces` does the same for `propose_namespace`. The server verifies keys, not people. See the [plugin README](../plugins/substrate-proposals/README.md#approval-gate).
+
 **Collisions are first-past-the-post.** Concurrent proposals of the same name, or a proposal that collides with a code-declared type, return `type_already_proposed` / `type_already_exists`. If code is later deployed declaring a name an applied proposal already owns, the proposal is marked `supersededByCode` and skipped; incompatible collisions refuse startup.
 
 **Multi-instance.** The plugin takes a `PubSub` (`listen` / `notify`); wired to pg LISTEN/NOTIFY, peers apply each other's proposals live. The bootstrap the binary loads uses a no-op PubSub, so out of the box each instance picks up peers' proposals on its next boot.
@@ -977,7 +979,7 @@ Proposed types get the reserved `shortId` field like code-declared types, so the
 - Per-type policies for proposed types; they inherit the plugin's default.
 - Un-proposing. Archive the `TypeProposal` row to hide it from audit queries; the type stays live until code replaces it or an operator purges it.
 
-Config (`<SUBSTRATE_PLUGIN_DIR>/substrate-proposals.config.json`): `{ ownedNamespaces, proposeCapability }`. The plugin's onboard contribution carries the full `FieldSpecJson` grammar, the error codes and examples. Error codes: `type_already_proposed`, `type_already_exists`, `destructive_change_required`, `unknown_type`, `unowned_namespace`, `invalid_field_spec`, `client_supplied_server_field` (a `proposedBy` on update), plus the engine's `policy_denied` when the capability is missing.
+Config (`<SUBSTRATE_PLUGIN_DIR>/substrate-proposals.config.json`): `{ ownedNamespaces, proposeCapability, gatedNamespaces, gateNewNamespaces, approveCapability }`. The plugin's onboard contribution carries the full `FieldSpecJson` grammar, the error codes and examples. Error codes: `type_already_proposed`, `type_already_exists`, `destructive_change_required`, `unknown_type`, `unowned_namespace`, `invalid_field_spec`, `client_supplied_server_field` (a `proposedBy` on update), plus the engine's `policy_denied` when the capability is missing.
 
 ---
 

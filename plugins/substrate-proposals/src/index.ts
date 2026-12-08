@@ -293,12 +293,12 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
     name: 'substrate-proposals',
     contractVersion: '>=1.0.0-alpha.0 <2.0.0',
     namespaces,
-    onboardInstructions: buildOnboardBody(config.ownedNamespaces) as unknown as Record<
+    onboardInstructions: buildOnboardBody(config.ownedNamespaces, config) as unknown as Record<
       string,
       unknown
     >,
     routes: (router, ctx): void => {
-      registerOnboardRoute(router, ctx, config.ownedNamespaces);
+      registerOnboardRoute(router, ctx, config.ownedNamespaces, config);
     },
     async onStart(ctx: PluginLifecycleContext): Promise<void> {
       // Wire control-plane FIRST so propose_namespace can use the engine

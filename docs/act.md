@@ -145,6 +145,8 @@ A use is a committed write-mode run whose plan expanded the word. Dry runs, fail
 
 - At most 10 coined words are published per type. A word that earns promotion while the type is full stays pending, still usable by its proposer and keeping its count, and publishes on its next committed use after a slot frees.
 - At most 20 pending words per proposer per namespace.
+- In a namespace under the proposals plugin's [approval gate](../plugins/substrate-proposals/README.md#approval-gate), a word with 5 counted uses is `earned`, not promoted: it stays the proposer's alone, cannot be redefined and does not lapse, until a key holding the approve capability approves it. The `define` reply still says "public after 5 uses".
+- In any namespace, the proposer can take back its own pending or earned word with `_system_proposals/withdraw_proposal` and the record's `id`. That needs what coining needs. The record ends `withdrawn` and the name is free again. A published word cannot be withdrawn; it is retired.
 
 The proposer sees its pending words in `?`, `? Type` and, at the start of each MCP session, in the action index, marked with `*` (`Todo{close, start*}`). The server's published schema is the same for every caller.
 
