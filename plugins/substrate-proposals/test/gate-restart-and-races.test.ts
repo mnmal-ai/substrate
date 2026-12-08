@@ -954,7 +954,7 @@ describe.skipIf(!POSTGRES_URL)('the gate on Postgres', () => {
       ['awaiting', null],
       ['applied', 'owner'],
       ['rejected', 'owner2'],
-      ['withdrawn', null]
+      ['withdrawn', 'agent']
     ]);
     await storageSettled();
 
