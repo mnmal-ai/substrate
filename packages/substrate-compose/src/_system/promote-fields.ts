@@ -105,8 +105,8 @@ export function createPromoteFieldsRunner(deps: {
       // A busy event's error says why it was skipped (another process holds it), not an attempt.
       const outcome =
         e.kind === 'busy' && e.error !== undefined
-          ? `busy (${e.error})`
-          : `${e.kind} (attempt ${e.attempts})${e.error !== undefined ? `: ${e.error}` : ''}`;
+          ? `busy (${JSON.stringify(e.error)})`
+          : `${e.kind} (attempt ${e.attempts})${e.error !== undefined ? `: ${JSON.stringify(e.error)}` : ''}`;
       process.stdout.write(`[substrate] field ${e.namespace}/${e.type}.${e.field}: ${outcome}\n`);
     }
     await emitFieldEvents(deps.engine, events.flatMap(auditOf));
@@ -127,7 +127,7 @@ export function createPromoteFieldsRunner(deps: {
       run()
         .catch((err: unknown) => {
           process.stderr.write(
-            `[substrate] promotion sweep failed and will run again: ${err instanceof Error ? err.message : String(err)}\n`
+            `[substrate] promotion sweep failed and will run again: ${JSON.stringify(err instanceof Error ? err.message : String(err))}\n`
           );
         })
         .finally(() => {

@@ -162,7 +162,10 @@ export async function bootStore(opts: BootStoreOptions): Promise<BootedStore> {
     server.onError((err, req) => {
       if (((err as { statusCode?: number }).statusCode ?? 500) < 500) return;
       const where = req !== undefined ? `${req.method} ${req.path}` : 'background';
-      process.stderr.write(`[substrate] internal error on ${where}: ${err.stack ?? err.message}\n`);
+      // The message can quote stored text, so it is written as one JSON string; the frames stay.
+      const message = JSON.stringify(err.message);
+      const cause = err.stack?.replace(err.message, () => message) ?? message;
+      process.stderr.write(`[substrate] internal error on ${where}: ${cause}\n`);
     });
 
     const {

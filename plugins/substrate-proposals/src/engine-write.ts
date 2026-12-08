@@ -159,14 +159,14 @@ function prepareStorage(
         ).catch((err: unknown) => {
           process.stderr.write(
             `[substrate-proposals] field_pending for ${dataset.namespace}/${type} not audited: ` +
-              `${err instanceof Error ? err.message : String(err)}\n`
+              `${JSON.stringify(err instanceof Error ? err.message : String(err))}\n`
           );
         });
       }
     } catch (err) {
       process.stderr.write(
         `[substrate-proposals] storage for ${dataset.namespace}/${type} not prepared: ` +
-          `${err instanceof Error ? err.message : String(err)}\n`
+          `${JSON.stringify(err instanceof Error ? err.message : String(err))}\n`
       );
     }
   })();

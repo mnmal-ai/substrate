@@ -275,7 +275,7 @@ export async function handleRecallRequest(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`recall route expansion failure: ${msg}\n`);
+      process.stderr.write(`recall route expansion failure: ${JSON.stringify(msg)}\n`);
       stats?.recordExpansionFailure();
     }
   }
@@ -423,7 +423,7 @@ export async function handleRecallRequest(
   ) {
     void store.boostSalience(targets, salience.halfLifeHours).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`recall route boostSalience failure: ${msg}\n`);
+      process.stderr.write(`recall route boostSalience failure: ${JSON.stringify(msg)}\n`);
     });
 
     // Activation spreading: boost opt-in crossRef neighbours (forward and
@@ -463,7 +463,7 @@ export async function handleRecallRequest(
         })
         .catch((err) => {
           const msg = err instanceof Error ? err.message : String(err);
-          process.stderr.write(`recall route spread boost failure: ${msg}\n`);
+          process.stderr.write(`recall route spread boost failure: ${JSON.stringify(msg)}\n`);
         });
     }
   }
