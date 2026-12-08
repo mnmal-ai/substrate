@@ -982,6 +982,30 @@ describe('peers and the cluster channels', () => {
     expect((await proposeType(b, 'lab', 'Other')).status).toBe('awaiting');
   });
 
+  it('a peer holding a namespace ungated gates it when a later message cannot read the control plane', async () => {
+    const datasets = new MemoryDatasetRegistry();
+    for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
+    const pubsub = new Loopback();
+    const metrics: Array<{ name: string; payload?: unknown }> = [];
+    const b = await instance(datasets, pubsub, {}, (name, payload) =>
+      metrics.push({ name, payload })
+    );
+    // No row: B, not gating new namespaces, installs it ungated.
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    expect(b.namespaceState('lab')).toBe('live');
+    metrics.length = 0;
+    const control = datasets.get(CP) as MemoryDataset;
+    vi.spyOn(control, 'read').mockRejectedValueOnce(new Error('control plane unreachable'));
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    expect(metrics.filter((m) => m.name.includes('cluster_'))).toEqual([
+      {
+        name: '_system_proposals.cluster_skip_invalid',
+        payload: { ns: 'lab', error: 'control plane unreachable' }
+      }
+    ]);
+    expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
+  });
+
   it('a drop message is ignored only while a live row stands behind the namespace', async () => {
     const pubsub = new Loopback();
     const row = nsRow();

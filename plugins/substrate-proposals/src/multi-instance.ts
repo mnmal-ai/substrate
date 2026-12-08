@@ -557,6 +557,8 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
         try {
           if (await hasGatedRow(control(), ns)) held.gated = true;
         } catch (err) {
+          // Fail closed: an unreadable control plane leaves it gated until restart.
+          held.gated = true;
           skip(ns, err);
         }
       }
