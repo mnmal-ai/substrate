@@ -283,7 +283,10 @@ export function buildOnboardBody(
         'Check kind, nesting, type spellings, onDelete and crossRef targets.',
       invalid_params:
         'A required param is missing or malformed: typeName / targetType / fieldName must match ' +
-        '[A-Za-z_][A-Za-z0-9_]*, fields must be a non-empty object, proposedReason a string.',
+        '[A-Za-z_][A-Za-z0-9_]*, fields must be a non-empty object, proposedReason a string. ' +
+        'A new field name is at most 60 characters, may not be lower case ending in an ' +
+        'underscore and eight hex characters, and may not differ from another field of the ' +
+        'type only by case.',
       proposal_changed:
         "propose_index found the type's proposal changed while it ran: an add or orderedBy, or a " +
         'remove that retracts a declaration from a proposed type. Nothing was stored; retry.'
