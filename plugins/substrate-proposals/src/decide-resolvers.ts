@@ -32,6 +32,7 @@ import { makeProposePolicy } from './capability.js';
 import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
+import { checkStoredWord } from './propose-action-resolver.js';
 import {
   applyFieldRow,
   assertFieldStillApplies,
@@ -369,11 +370,14 @@ async function wordOf(deps: ControlDecideDeps, args: ResolverArgs): Promise<Row 
 
 /**
  * Publishes the earned word `row`, held with its type's action lock, once the
- * caller is not its coiner; the caller's approve capability in the word's
- * namespace was checked before the locks. Once the caller's transaction
- * commits the word joins this engine's layer and peers are told.
+ * caller is not its coiner and the word still passes the checks it passed
+ * when coined, against its type as it is now; the caller's approve capability
+ * in the word's namespace was checked before the locks. A refusal leaves the
+ * word earned. Once the caller's transaction commits the word joins this
+ * engine's layer and peers are told.
  *
- * @throws ProposalError `self_approval`, `not_awaiting`, `pending_cap`
+ * @throws ProposalError `self_approval`, `not_awaiting`, `pending_cap`, or
+ *   what `propose_action` refuses a word with (`unknown_type`, `action_taken`, `invalid_params`)
  */
 async function approveWord(
   deps: ControlDecideDeps,
@@ -383,11 +387,16 @@ async function approveWord(
 ): Promise<Row> {
   assertNotProposer(ctx, row);
   const layer = deps.layer();
-  if (layer === undefined) {
+  const engine = deps.registryStore.getBinding(deps.namespace.controlNamespace).engine;
+  if (layer === undefined || engine === undefined) {
     throw new ProposalError(
       'engine_not_wired',
       'approve_proposal runs once the plugin has started'
     );
+  }
+  // A word that is not earned is refused `not_awaiting` by the layer, whatever its type.
+  if (row.status === 'earned' && row.archived !== true) {
+    checkStoredWord(deps.registryStore, engine, row);
   }
   const decision = { ...decisionOf(ctx, undefined), decidedAt: deps.now() };
   const approved = await layer.approve(row.id, decision, held.dataset);

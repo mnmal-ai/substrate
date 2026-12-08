@@ -357,6 +357,54 @@ describe('a word in a gated namespace', () => {
     expect(again.errors?.[0]?.code).toBe('not_awaiting');
   });
 
+  it.each([
+    [
+      'without the field the word sets',
+      { fields: { u: STRING } },
+      'invalid_params',
+      "'t' is not a field of the type"
+    ],
+    [
+      'declaring an action of the same name',
+      { fields: { t: STRING }, actions: { start: { set: { t: 'declared' } } } },
+      'action_taken',
+      'is already an action of the type'
+    ]
+  ])(
+    'approval re-checks the word against its type as it is now: a type dropped and made again %s refuses it',
+    async (_n, spec, code, message) => {
+      const { engine, control, app, reboot } = await boot();
+      const record = await earned(engine, control);
+      // Task dropped, as drop_type leaves it: its record archived and its rows gone.
+      await app.write('TypeProposal', [{ id: TASK, archived: true }]);
+      const tasks = (await app.read('Task', { limit: 100 })).rows.map((r) => String(r.id));
+      await app.purge('Task', tasks);
+      const restarted = await reboot();
+      expect(restarted.schemaFor('app').types.Task).toBeUndefined();
+      const again = await restarted.mutate({
+        ctx: PROPOSER,
+        frame: {
+          'app/propose_type': { params: { typeName: 'Task', ...spec }, fields: { id: true } }
+        }
+      });
+      expect(again.errors).toBeUndefined();
+      const id = (again.data?.['app/propose_type'] as Row | undefined)?.id;
+      const made = await restarted.mutate({
+        ctx: APPROVER,
+        frame: { 'app/approve_proposal': { params: { id }, fields: { id: true } } }
+      });
+      expect(made.errors).toBeUndefined();
+
+      const env = await decide(restarted, 'approve', APPROVER, { id: record.id });
+      expect(env.errors?.[0]?.code).toBe(code);
+      expect(env.errors?.[0]?.message).toContain(message);
+      expect(await word(control)).toEqual(record);
+      // It still waits, for its coiner to withdraw or an admin to veto.
+      const withdrawn = await decide(restarted, 'withdraw', PROPOSER, { id: record.id });
+      expect(withdrawn.errors).toBeUndefined();
+    }
+  );
+
   it('a word that has not earned promotion cannot be approved', async () => {
     const { engine, control } = await boot();
     expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
