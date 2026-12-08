@@ -541,7 +541,11 @@ export interface SetupClusterListenerArgs {
  * and the next boot's reconcile picks the ns up.
  *
  * A message for a hot-added ns already installed ungated sets its binding
- * gated when a row for it is gated; nothing here un-gates a binding.
+ * gated when a row for it is gated, or when the control plane cannot be read
+ * (fail closed); nothing here un-gates a binding. A binding gated by a failed
+ * read stays gated until restart, unless a later `propose_namespace` on this
+ * host adopts it first: adopting a gated binding stores `gated: true` on the
+ * row, which keeps the namespace gated from then on.
  */
 export async function setupClusterNamespaceListener(args: SetupClusterListenerArgs): Promise<void> {
   const control = (): Dataset => args.registryStore.getBinding(args.controlNamespace).dataset;
@@ -557,7 +561,7 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
         try {
           if (await hasGatedRow(control(), ns)) held.gated = true;
         } catch (err) {
-          // Fail closed: an unreadable control plane leaves it gated until restart.
+          // Fail closed: gated until restart, or for good once an adoption here stores it on the row.
           held.gated = true;
           skip(ns, err);
         }
