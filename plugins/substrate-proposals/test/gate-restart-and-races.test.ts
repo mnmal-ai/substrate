@@ -875,8 +875,9 @@ describe.skipIf(!POSTGRES_URL)('the gate on Postgres', () => {
         gated: true,
         proposedBy: 'one'
       });
-      for (const row of strandedOlder ? [stranded, gated] : [gated, stranded]) {
-        await ds(CP).write('NamespaceProposal', [row]);
+      // A second apart: rows stamped in the same millisecond would tie, and the id would decide.
+      for (const [i, row] of (strandedOlder ? [stranded, gated] : [gated, stranded]).entries()) {
+        await ds(CP).write('NamespaceProposal', [row], { now: new Date(T0.getTime() + i * 1000) });
       }
       const env = await call(engine, PROPOSER, `${CP}/propose_namespace`, {
         ns: lab,
