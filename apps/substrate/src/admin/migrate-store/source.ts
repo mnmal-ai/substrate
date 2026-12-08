@@ -8,6 +8,7 @@
 import {
   assertStoreSchema,
   detectLayout,
+  sqlStringLiteral,
   type TypeTable,
   UUID_CHECK_MIGRATION,
   UUID_REGEX
@@ -212,7 +213,7 @@ export function sourceBodySql(rowsColumns: readonly string[], declared: readonly
   const mirrored = rowsColumns.filter((c) => !ENGINE_ROWS_COLUMNS.has(c) && declared.includes(c));
   if (mirrored.length === 0) return 'body';
   const pairs = mirrored
-    .map((c) => `'${c.replace(/'/g, "''")}', "${c.replace(/"/g, '""')}"`)
+    .map((c) => `${sqlStringLiteral(c)}, "${c.replace(/"/g, '""')}"`)
     .join(', ');
   return `(jsonb_strip_nulls(jsonb_build_object(${pairs})) || body)`;
 }
