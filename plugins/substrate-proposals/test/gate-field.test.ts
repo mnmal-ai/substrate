@@ -7,6 +7,7 @@
 
 import type { Engine } from '@mnmal-ai/substrate-core';
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
+import { columnName } from '@mnmal-ai/substrate-dataset-pg';
 import type { RequestContext, Row } from '@mnmal-ai/substrate-types';
 import { describe, expect, it } from 'vitest';
 import type { ProposalsPluginConfig, PubSub } from '../src/config.js';
@@ -135,6 +136,39 @@ function recording(): { pubsub: PubSub; notes: string[] } {
     }
   };
 }
+
+describe("a new field whose column could be another field's", () => {
+  const S = { kind: 'scalar', type: 'string', nullable: true };
+
+  it("is refused when it has storage's hashed form, is too long, or differs from a sibling only by case", async () => {
+    const { engine } = await boot({});
+    await proposeField(engine, { fieldName: 'dueDate', fieldSpec: S });
+    // The column storage derives for dueDate, less its prefix.
+    for (const fieldName of [
+      columnName('dueDate').slice(2),
+      'x'.repeat(61),
+      'duedate',
+      'DUEDATE'
+    ]) {
+      const env = await sendField(engine, { fieldName, fieldSpec: S });
+      expect(env.errors?.[0]?.code, fieldName).toBe('invalid_params');
+      expect(fieldsOf(engine)?.[fieldName], fieldName).toBeUndefined();
+    }
+    expect((await proposeField(engine, { fieldName: 'due_date', fieldSpec: S })).applied).toBe(
+      true
+    );
+  });
+
+  it('is refused at approval when the clashing sibling arrived while it waited', async () => {
+    const { engine } = await boot(GATED);
+    const waiting = await proposeField(engine, { fieldName: 'dueDate', fieldSpec: S });
+    const other = await proposeField(engine, { fieldName: 'duedate', fieldSpec: S });
+    expect((await decide(engine, 'approve', APPROVER, { id: other.id })).errors).toBeUndefined();
+    const late = await decide(engine, 'approve', APPROVER, { id: waiting.id });
+    expect(late.errors?.[0]?.code).toBe('invalid_params');
+    expect(fieldsOf(engine)?.dueDate).toBeUndefined();
+  });
+});
 
 describe('a field proposal in a gated namespace', () => {
   it('a gated new field waits and the type is unchanged', async () => {

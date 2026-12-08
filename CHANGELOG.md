@@ -22,6 +22,7 @@ An opt-in approval gate for schema proposals. With it off, which is the default,
 
 ### Fixed
 
+- **Security: a proposed field can no longer share a stored column with another field.** On Postgres a field whose name storage folds or cuts gets a column named with an eight-character hash, and a field proposed under that exact column name took the same column: after the next restart every write to the type failed, and the new field read the other field's values. `propose_type` and `propose_field` now refuse, with `invalid_params`, a new field name longer than 60 characters, one in lower case ending in an underscore and eight hex characters, and one that differs from another field of the type only by case. Stored proposals still replay. A type already holding such a pair needs the newer field dropped by hand.
 - **The proposal record types keep their write checks.** A stored proposal naming `TypeProposal` or `FieldProposal` no longer reinstalls that type from its index options at boot, from a peer's notice or through `propose_index`. `propose_index` `add` and `orderedBy` on those types are refused `index_on_code_defined_type`.
 
 ## 1.0.0 (2026-12-06)

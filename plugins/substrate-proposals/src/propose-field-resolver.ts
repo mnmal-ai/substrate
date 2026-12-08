@@ -47,6 +47,7 @@ import {
 import { ProposalError } from './errors.js';
 import {
   assertNotEngineInjected,
+  assertStorableFieldName,
   type FieldSpecJson,
   parseFieldSpec,
   stringifyFieldDef
@@ -276,6 +277,7 @@ async function proposeFieldLocked(
 
   // Step 3 — check if the target already has this field
   const existingFieldDef = entry.fields[fieldName];
+  if (existingFieldDef === undefined) assertStorableFieldName(fieldName, Object.keys(entry.fields));
   if (existingFieldDef !== undefined && sameSpec(existingFieldDef, fieldSpec)) {
     // Idempotent noop — look up the FieldProposal row that applied the field
     // (not an awaiting, rejected or withdrawn one)
@@ -457,7 +459,10 @@ export async function applyFieldRow(
   decision?: Decision
 ): Promise<Row> {
   const { targetType, fieldName, fieldSpec, valueMap } = storedField(row);
-  const existing = targetEntry(deps, targetType).fields[fieldName];
+  const fields = targetEntry(deps, targetType).fields;
+  const existing = fields[fieldName];
+  // The type may have gained a clashing field since this one was proposed.
+  if (existing === undefined) assertStorableFieldName(fieldName, Object.keys(fields));
   const narrowing = narrowingOf(targetType, fieldName, existing, fieldSpec, valueMap);
   const readable = canReadNamespace(ctx.identity, deps.namespace);
   let migration: MigrationResult | null = null;
