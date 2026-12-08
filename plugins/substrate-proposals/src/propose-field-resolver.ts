@@ -332,7 +332,7 @@ async function proposeFieldLocked(
   }
 
   const narrowing = narrowingOf(targetType, fieldName, existingFieldDef, fieldSpec, suppliedMap);
-  const gated = deps.registryStore.gate.isGated(deps.namespace);
+  const gated = await deps.registryStore.isGatedNow(deps.namespace);
   // In a gated namespace the rewrite waits for approval, so only what needs
   // no stored rows is checked now.
   if (narrowing !== null && gated) {

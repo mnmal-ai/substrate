@@ -394,7 +394,7 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
         pubsub: config.pubsub,
         metric: (name, payload) => ctx.metric(name, payload),
         onSkip: (row, err) => skipped(CONTROL_NAMESPACE, row, err),
-        isGated: (ns) => registryStore.gate.isGated(ns)
+        isGated: (ns) => registryStore.isGatedNow(ns)
       });
       // Every page: lapsed words stay live records, so their number only grows.
       const actionRows: Row[] = [];

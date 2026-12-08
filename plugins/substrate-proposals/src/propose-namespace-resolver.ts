@@ -60,12 +60,8 @@ import type { PubSub } from './config.js';
 import { isProposableNamespace } from './control-plane.js';
 import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
-import { BLOCKS_NAME, LIVE_NAMESPACE } from './gate.js';
-import {
-  hasGatedRow,
-  type InstallHotAddedNamespaceArgs,
-  installHotAddedNamespace
-} from './multi-instance.js';
+import { BLOCKS_NAME, hasGatedRow, LIVE_NAMESPACE } from './gate.js';
+import { type InstallHotAddedNamespaceArgs, installHotAddedNamespace } from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { Decision } from './propose-type-resolver.js';
 import type { RegistryStore } from './registry-store.js';

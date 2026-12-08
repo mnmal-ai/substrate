@@ -1017,7 +1017,7 @@ describe('peers and the cluster channels', () => {
     expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
   });
 
-  it('a host with no gate config keeps its namespace ungated when its own message cannot read the control plane', async () => {
+  it('a host with no gate config settles a gate it could not read at the next proposal: ungated records apply at once', async () => {
     const datasets = new MemoryDatasetRegistry();
     for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
     const control = datasets.get(CP) as MemoryDataset;
@@ -1042,6 +1042,74 @@ describe('peers and the cluster channels', () => {
       }
     ]);
     expect((await proposeType(a, 'lab', 'Sample')).status).toBe('applied');
+    // Settled: a later proposal does not read the control plane for it again.
+    vi.spyOn(control, 'read').mockRejectedValue(new Error('control plane unreachable'));
+    expect((await proposeType(a, 'lab', 'Other')).status).toBe('applied');
+  });
+
+  /**
+   * A host with no gate config holding `lab` ungated, whose control plane now
+   * holds a gated record for it, and which could not read that record when
+   * told of it.
+   */
+  async function unreadGate() {
+    const datasets = new MemoryDatasetRegistry();
+    for (const ns of ['app', CP, 'lab']) datasets.set(ns, new MemoryDataset({ namespace: ns }));
+    const control = datasets.get(CP) as MemoryDataset;
+    const pubsub = new Loopback();
+    const b = await instance(datasets, pubsub, {});
+    // No row: B, not gating new namespaces, installs it ungated.
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    expect(b.namespaceState('lab')).toBe('live');
+    await control.write('NamespaceProposal', [nsRow({ gated: true })]);
+    vi.spyOn(control, 'read').mockRejectedValueOnce(new Error('control plane unreachable'));
+    await pubsub.notify(CLUSTER_CHANNEL, 'lab');
+    return { b, control, lab: datasets.get('lab') as MemoryDataset };
+  }
+
+  it('a host with no gate config settles a gate it could not read at the next proposal: gated records make it wait', async () => {
+    const { b } = await unreadGate();
+    expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
+  });
+
+  it('while the gate still cannot be read, a proposal or a direct write is refused for retry and nothing is written', async () => {
+    const { b, control, lab } = await unreadGate();
+    const read = vi
+      .spyOn(control, 'read')
+      .mockRejectedValue(new Error('control plane unreachable'));
+    const propose = await b.mutate({
+      ctx: PROPOSER,
+      frame: {
+        'lab/propose_type': {
+          params: { typeName: 'Sample', fields: { t: STRING } },
+          fields: { id: true }
+        }
+      }
+    });
+    expect(propose.errors?.[0]?.code).toBe('store_busy');
+    const direct = await b.mutate({
+      ctx: ADMIN,
+      frame: {
+        'lab/createTypeProposal': {
+          params: {
+            typeName: 'Smuggled',
+            fieldsJson: JSON.stringify({ t: STRING }),
+            proposedAt: T0,
+            proposedReason: 'r',
+            applied: true,
+            supersededByCode: false,
+            archived: false
+          },
+          fields: { id: true }
+        }
+      }
+    });
+    expect(direct.errors?.[0]?.code).toBe('store_busy');
+    expect((await lab.read('TypeProposal', { limit: 10 })).rows).toEqual([]);
+    expect(b.schemaFor('lab').types.Sample).toBeUndefined();
+    // Readable again: the gated record makes the proposal wait.
+    read.mockRestore();
+    expect((await proposeType(b, 'lab', 'Sample')).status).toBe('awaiting');
   });
 
   it('a drop message is ignored only while a live row stands behind the namespace', async () => {

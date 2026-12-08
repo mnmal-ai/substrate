@@ -257,7 +257,7 @@ export interface HeldRecords {
 export function gateDirectWrites(
   registry: Registry,
   namespace: string,
-  isGated: (ns: string) => boolean,
+  isGated: (ns: string) => boolean | Promise<boolean>,
   types: readonly string[],
   dropCapability: string = DEFAULT_DROP_CAPABILITY,
   held?: HeldRecords
@@ -273,11 +273,11 @@ export function gateDirectWrites(
       const refuse = (opening: string, why: string): ProposalError =>
         new ProposalError('gated_direct_write', `${key}: ${opening}; ${why}`, { namespace, type });
       const guard: RegistryEntryResolver = async (ctx, args) => {
-        const trusted = (args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true;
-        const gated = isGated(namespace);
-        if (trusted || (!gated && (held === undefined || op === 'create'))) {
+        if ((args as { [TRUSTED_WRITE]?: true })[TRUSTED_WRITE] === true) {
           return resolver(ctx, args);
         }
+        const gated = await isGated(namespace);
+        if (!gated && (held === undefined || op === 'create')) return resolver(ctx, args);
         if (op === 'create') {
           throw refuse(because, `a ${type} row comes to exist only through its propose mutation`);
         }
@@ -319,8 +319,8 @@ export function gateDirectWrites(
         ...(op === 'create'
           ? {}
           : {
-              batch: (ctx, list) =>
-                held !== undefined || isGated(namespace) || batch === undefined
+              batch: async (ctx, list) =>
+                held !== undefined || (await isGated(namespace)) || batch === undefined
                   ? locked(ctx, list)
                   : batch(ctx, list)
             })

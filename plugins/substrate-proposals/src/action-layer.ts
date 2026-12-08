@@ -62,7 +62,7 @@ export interface ProposalActionLayerDeps {
   /** A record the layer cannot read; it is left out. */
   onSkip?: (row: Row, err: unknown) => void;
   /** Whether `ns` holds its words for approval once they have earned promotion. */
-  isGated: (ns: string) => boolean;
+  isGated: (ns: string) => Promise<boolean>;
 }
 
 /** Who a use's write is stamped as. */
@@ -315,7 +315,7 @@ export class ProposalActionLayer implements ActionLayer {
       if (uses < PROMOTE_USES) return spaced ? store(counted) : null;
       const ns = String(row.targetNamespace);
       const type = String(row.targetType);
-      if (this.#deps.isGated(ns)) return store({ ...counted, status: 'earned' });
+      if (await this.#deps.isGated(ns)) return store({ ...counted, status: 'earned' });
       // One promotion per type at a time, so two words cannot both take its last slot.
       return withProposalLock(tx, proposalLockKey('action', ns, type), async () => {
         if (await typeFull(tx, ns, type)) return spaced ? store(counted) : null;

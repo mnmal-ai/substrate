@@ -35,7 +35,7 @@ import { isProposableNamespace } from './control-plane.js';
 import { ensureStorageAfterCommit } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import type { FieldSpecJson } from './field-spec-json.js';
-import { LIVE_NAMESPACE, LIVE_PROPOSAL } from './gate.js';
+import { hasGatedRow, LIVE_NAMESPACE, LIVE_PROPOSAL } from './gate.js';
 import { defineProposalTypes } from './namespace.js';
 import { CLUSTER_CHANNEL } from './propose-namespace-resolver.js';
 import type { RegistryStore } from './registry-store.js';
@@ -543,12 +543,15 @@ export interface SetupClusterListenerArgs {
  * A message for a hot-added ns already installed ungated sets its binding
  * gated when a row for it is gated. When the control plane cannot be read, a
  * host with the gate configured (`gatedNamespaces` or `gateNewNamespaces`)
- * sets it gated too (fail closed), and a host with no gate config keeps it as
- * installed; either emits `_system_proposals.cluster_skip_invalid`. Nothing
- * here un-gates a binding. A binding gated by a failed read stays gated until
- * restart, unless a later `propose_namespace` on this host adopts it first:
- * adopting a gated binding stores `gated: true` on the row, which keeps the
- * namespace gated from then on.
+ * sets it gated too (fail closed). A host with no gate config marks the
+ * binding `gateUnread` instead: the next call that asks whether the namespace
+ * is gated reads its rows again first, and is refused `store_busy` while they
+ * still cannot be read (`RegistryStore.isGatedNow`). Either emits
+ * `_system_proposals.cluster_skip_invalid`. Nothing here un-gates a binding.
+ * A binding gated by a failed read stays gated until restart, unless a later
+ * `propose_namespace` on this host adopts it first: adopting a gated binding
+ * stores `gated: true` on the row, which keeps the namespace gated from then
+ * on.
  */
 export async function setupClusterNamespaceListener(args: SetupClusterListenerArgs): Promise<void> {
   const control = (): Dataset => args.registryStore.getBinding(args.controlNamespace).dataset;
@@ -563,10 +566,12 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
       if (held.hotAdded === true && held.gated !== true) {
         try {
           if (await hasGatedRow(control(), ns)) held.gated = true;
+          held.gateUnread = false;
         } catch (err) {
           // Fail closed where a gate is configured: gated until restart, or for good once an
-          // adoption here stores it on the row. A host with no gate keeps the binding as it is.
+          // adoption here stores it on the row. Elsewhere the next call that asks settles it.
           if (args.registryStore.gate.configured) held.gated = true;
+          else held.gateUnread = true;
           skip(ns, err);
         }
       }
@@ -605,15 +610,6 @@ export async function setupClusterNamespaceListener(args: SetupClusterListenerAr
       skip(ns, err);
     }
   });
-}
-
-/**
- * Whether any NamespaceProposal row for `ns` in `control`, an archived one
- * included, is gated. A name with one is gated, whichever row is live and
- * whatever order rows are read in.
- */
-export function hasGatedRow(control: Dataset, ns: string): Promise<boolean> {
-  return holdsRow(control, { AND: [{ ns: { eq: ns } }, { gated: { eq: true } }] });
 }
 
 /** Whether `control` holds a NamespaceProposal row matching `where`. */

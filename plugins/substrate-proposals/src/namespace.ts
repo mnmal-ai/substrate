@@ -108,7 +108,7 @@ export function defineProposalTypes(
       gateDirectWrites(
         ctx.registry,
         namespace,
-        (ns) => registryStore.gate.isGated(ns),
+        (ns) => registryStore.isGatedNow(ns),
         PROPOSAL_TYPE_NAMES,
         dropCapability
       );

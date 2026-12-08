@@ -1,6 +1,6 @@
 /** Opt-in approval gate: which namespaces hold proposals for approval before they apply. */
 
-import type { WhereClause } from '@mnmal-ai/substrate-types';
+import type { Dataset, WhereClause } from '@mnmal-ai/substrate-types';
 
 export const DEFAULT_APPROVE_CAPABILITY = 'substrate.approve';
 
@@ -82,3 +82,16 @@ export const LIVE_PROPOSAL: WhereClause = {
     LIVE_STATUS
   ]
 };
+
+/**
+ * Whether any NamespaceProposal row for `ns` in `control`, an archived one
+ * included, is gated. A name with one is gated, whichever row is live and
+ * whatever order rows are read in.
+ */
+export async function hasGatedRow(control: Dataset, ns: string): Promise<boolean> {
+  const { rows } = await control.read('NamespaceProposal', {
+    where: { AND: [{ ns: { eq: ns } }, { gated: { eq: true } }] },
+    limit: 1
+  });
+  return rows.length > 0;
+}

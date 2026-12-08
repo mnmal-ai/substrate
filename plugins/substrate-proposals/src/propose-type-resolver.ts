@@ -238,7 +238,7 @@ async function proposeTypeLocked(
   // Step 3 — write the initial proposal row (applied=false; `awaiting` in a
   // gated namespace). Through autoCRUD when the engine is wired (production);
   // raw dataset.write otherwise (resolver-direct tests).
-  const gated = deps.registryStore.gate.isGated(deps.namespace);
+  const gated = await deps.registryStore.isGatedNow(deps.namespace);
   const proposedAt = new Date();
   const fieldsJson = JSON.stringify(fields);
   const initialParams: Record<string, unknown> = {
