@@ -2,10 +2,11 @@
  * The coined action words this engine knows, kept from the ActionProposal
  * records: each proposer's pending and earned words, each type's promoted
  * words, and the names closed on their type (vetoed, retired or superseded by
- * code). It also counts each committed use of a pending word, promotes the
- * word once the uses are evidence enough (in a gated namespace it is earned
- * instead, and waits for {@link ProposalActionLayer.approve}), and applies
- * each change a peer announces.
+ * code; a withdrawn word frees its name). It also counts each committed use
+ * of a pending word, promotes the word once the uses are evidence enough (in a
+ * gated namespace it is earned instead, and waits for
+ * {@link ProposalActionLayer.approve}), and applies each change a peer
+ * announces.
  */
 
 import type {
@@ -192,7 +193,8 @@ export class ProposalActionLayer implements ActionLayer {
 
   /**
    * Upserts the word a record holds: a live pending or earned one into its
-   * proposer's map, a live promoted one into its type's map. Any other record
+   * proposer's map, a live promoted one into its type's map. A withdrawn
+   * record leaves its proposer's map and frees its name; any other record
    * closes its name on its type. A word joining or leaving the published set
    * drops its namespace's cached schema.
    */
@@ -209,6 +211,13 @@ export class ProposalActionLayer implements ActionLayer {
     }
     const qualified = `${ns}/${type}`;
     const key = `${qualified}.${name}`;
+    if (row.status === 'withdrawn') {
+      // Only this record's word: the name is free, so a later record may hold it, applied before or after.
+      for (const words of this.#pending.values()) {
+        if (words.get(key)?.row.id === row.id) words.delete(key);
+      }
+      return;
+    }
     for (const words of this.#pending.values()) words.delete(key);
     if (this.#promoted.get(qualified)?.delete(name) === true) this.#deps.invalidateSchemaCaches(ns);
     if (row.archived === true || (!isPrivate(row.status) && row.status !== 'promoted')) {

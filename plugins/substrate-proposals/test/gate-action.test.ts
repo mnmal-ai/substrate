@@ -3,14 +3,16 @@
  * apart) does not publish: it waits `earned`, still its proposer's alone,
  * until `_system_proposals/approve_proposal` by a key holding the approve
  * capability in the word's namespace, other than the one that coined it.
- * Saying no to a word stays an archive by the drop capability, the veto;
- * reject and withdraw are refused for a word. Every direct write that would
+ * Saying no to a word stays an archive by the drop capability, the veto, and
+ * reject is refused for a word; its coiner may withdraw it while it waits,
+ * which frees its name. Every direct write that would
  * publish a word, or change one, is an attack, run by a propose-only key, an
  * admin key and a key holding every capability: each is refused, the stored
  * row is unchanged, and after a reboot the word is not shared. An ungated
  * namespace promotes on evidence as before. The row-lock races between a use
- * and an approval, and between two approvals for a type's last slot, also run
- * on Postgres (skipped when POSTGRES_URL is absent).
+ * and an approval, between two approvals for a type's last slot, and of a
+ * withdrawal with an approval or a use, also run on Postgres (skipped when
+ * POSTGRES_URL is absent).
  */
 
 import { randomUUID } from 'node:crypto';
@@ -32,6 +34,7 @@ import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LAPSE_MS,
+  MAX_PENDING_PER_PROPOSER,
   MAX_PUBLISHED_PER_TYPE,
   PROMOTE_USES,
   USE_SPACING_MS
@@ -218,12 +221,13 @@ async function listed(engine: Engine, who: Ctx): Promise<ActHelp['actions']> {
 }
 
 /**
- * Sets Task #1's `t` to `reset`, then runs `start Task #1` as a key that did
- * not coin it; the value it leaves, which is the published definition's.
+ * Sets Task #1's `t` to `reset`, then runs `start Task #1` as `who`, by
+ * default a key that did not coin it; the value it leaves, which is the
+ * published definition's.
  */
-async function publishedValue(engine: Engine): Promise<unknown> {
+async function publishedValue(engine: Engine, who: Ctx = OTHER): Promise<unknown> {
   expect(await act(engine, ADMIN, 'update Task #1 t=reset')).toMatchObject({ ok: true });
-  expect(await act(engine, OTHER, USE)).toMatchObject({ ok: true });
+  expect(await act(engine, who, USE)).toMatchObject({ ok: true });
   const found = await act(engine, ADMIN, 'find Task #1 fields=t');
   return (found as { found?: Array<{ rows?: Row[] }> }).found?.[0]?.rows?.[0]?.t;
 }
@@ -375,18 +379,12 @@ describe('a word in a gated namespace', () => {
     );
   });
 
-  it('reject and withdraw are refused for a word, naming the veto', async () => {
+  it('reject is refused for a word, naming the veto', async () => {
     const { engine, control } = await boot();
     const record = await earned(engine, control);
-    for (const [op, who, params] of [
-      ['reject', APPROVER, { id: record.id, reason: 'no' }],
-      ['withdraw', PROPOSER, { id: record.id }]
-    ] as const) {
-      const env = await decide(engine, op, who, params);
-      const code = env.errors?.[0]?.code;
-      expect({ op, code }).toEqual({ op, code: 'invalid_params' });
-      expect(env.errors?.[0]?.message).toMatch(/archive.*veto/);
-    }
+    const env = await decide(engine, 'reject', APPROVER, { id: record.id, reason: 'no' });
+    expect(env.errors?.[0]?.code).toBe('invalid_params');
+    expect(env.errors?.[0]?.message).toMatch(/archive.*veto/);
     expect(await word(control)).toEqual(record);
     await expectNotShared(engine);
   });
@@ -550,6 +548,199 @@ describe('a word in an ungated namespace', () => {
     const env = await decide(engine, 'approve', APPROVER, { id: record?.id });
     expect(env.errors?.[0]?.code).toBe('not_awaiting');
   });
+
+  it('in an ungated namespace its coiner withdraws a pending word, and not a promoted one', async () => {
+    const { engine, control } = await boot({});
+    expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
+    expect(await act(engine, PROPOSER, 'define Task.stop stopped t=halt')).toMatchObject({
+      ok: true
+    });
+    await use(engine, PROMOTE_USES);
+    const stop = await word(control, 'stop');
+    expect((await decide(engine, 'withdraw', PROPOSER, { id: stop?.id })).errors).toBeUndefined();
+    expect(await word(control, 'stop')).toMatchObject({
+      status: 'withdrawn',
+      archived: true,
+      decidedBy: 'agent'
+    });
+    expect(await act(engine, PROPOSER, 'stop Task #1')).toMatchObject({
+      ok: false,
+      refusal: { token: 'stop' }
+    });
+    const start = await word(control);
+    expect(start?.status).toBe('promoted');
+    const env = await decide(engine, 'withdraw', PROPOSER, { id: start?.id });
+    expect(env.errors?.[0]?.code).toBe('not_awaiting');
+    expect(await word(control)).toEqual(start);
+    expect(await act(engine, OTHER, USE)).toMatchObject({ ok: true });
+  });
+});
+
+describe('withdrawing a word', () => {
+  it('its coiner withdraws an earned word, freeing the name for a new record that is approved on its own', async () => {
+    const { engine, control, reboot } = await boot();
+    const record = await earned(engine, control);
+    const env = await decide(engine, 'withdraw', PROPOSER, { id: record.id });
+    expect(env.errors).toBeUndefined();
+    const decision = { decidedBy: 'agent', decidedAt: new Date(clock.ms) };
+    expect(env.data?.[`${CP}/withdraw_proposal`]).toMatchObject({
+      id: record.id,
+      status: 'withdrawn',
+      ...decision
+    });
+    expect(await word(control)).toMatchObject({
+      status: 'withdrawn',
+      archived: true,
+      ...decision,
+      uses: PROMOTE_USES,
+      declJson: record.declJson,
+      proposedBy: 'agent'
+    });
+    // Its coiner's use stops, and the name is nobody's.
+    expect(await act(engine, PROPOSER, USE)).toMatchObject(unknownStart);
+    expect(await listed(engine, PROPOSER)).not.toHaveProperty('start');
+    for (const who of ['agent', 'other']) {
+      expect(layerOf(engine).nameState('app/Task', 'start', who, new Date(clock.ms))).toBe('free');
+    }
+    // Another key coins the name again, as a new record, and earns it.
+    expect(await act(engine, OTHER, 'define Task.start started t=fresh')).toMatchObject({
+      ok: true
+    });
+    await use(engine, PROMOTE_USES, OTHER);
+    const fresh = (await words(control)).find((r) => r.name === 'start' && r.id !== record.id);
+    expect(fresh).toMatchObject({ status: 'earned', proposedBy: 'other', uses: PROMOTE_USES });
+    // A define reads the withdrawn record beside the new one, which keeps the name.
+    expect(await act(engine, PROPOSER, DEFINE)).toMatchObject(taken);
+    expect(await act(engine, OTHER, USE)).toMatchObject({ ok: true });
+    // An admin archive of the withdrawn record leaves it withdrawn, and the new word stands.
+    const archive = await write(engine, ADMIN, 'updateActionProposal', {
+      id: record.id,
+      archived: true
+    });
+    expect(archive.errors).toBeUndefined();
+    expect((await words(control)).find((r) => r.id === record.id)?.status).toBe('withdrawn');
+    expect(await act(engine, OTHER, USE)).toMatchObject({ ok: true });
+    await layerOf(engine).settled();
+    const old = await decide(engine, 'approve', APPROVER, { id: record.id });
+    expect(old.errors?.[0]?.code).toBe('not_awaiting');
+    const approved = await decide(engine, 'approve', APPROVER, { id: fresh?.id });
+    expect(approved.errors).toBeUndefined();
+    expect(approved.data?.[`${CP}/approve_proposal`]).toMatchObject({
+      id: fresh?.id,
+      status: 'promoted',
+      proposedBy: 'other',
+      decidedBy: 'owner'
+    });
+    expect(await publishedValue(engine, PROPOSER)).toBe('fresh');
+    expect(await publishedValue(await reboot(), PROPOSER)).toBe('fresh');
+  });
+
+  it('its coiner withdraws a pending word, and may coin the name again as a new record', async () => {
+    const { engine, control, reboot } = await boot();
+    expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
+    await use(engine, 2);
+    const record = (await word(control)) as Row;
+    expect((await decide(engine, 'withdraw', PROPOSER, { id: record.id })).errors).toBeUndefined();
+    expect(await word(control)).toMatchObject({
+      status: 'withdrawn',
+      archived: true,
+      uses: 2,
+      decidedBy: 'agent',
+      decidedAt: new Date(clock.ms)
+    });
+    expect(await act(engine, PROPOSER, USE)).toMatchObject(unknownStart);
+    // Decided once.
+    const again = await decide(engine, 'withdraw', PROPOSER, { id: record.id });
+    expect(again.errors?.[0]?.code).toBe('not_awaiting');
+    expect(await act(engine, PROPOSER, DEFINE)).toMatchObject({ ok: true });
+    const records = (await words(control)).filter((r) => r.name === 'start');
+    expect(records).toHaveLength(2);
+    expect(records.find((r) => r.id !== record.id)).toMatchObject({
+      status: 'pending',
+      uses: 0,
+      proposedBy: 'agent',
+      archived: false
+    });
+    expect(await act(await reboot(), PROPOSER, USE)).toMatchObject({ ok: true });
+  });
+
+  it('a key that did not coin the word cannot withdraw it, whatever it holds', async () => {
+    const { engine, control } = await boot();
+    const record = await earned(engine, control);
+    const proposeOnly = as('agent2', ['read', 'mutate', 'substrate.propose']);
+    for (const who of [proposeOnly, ADMIN, EVERY]) {
+      const id = who.identity?.id;
+      const code = (await decide(engine, 'withdraw', who, { id: record.id })).errors?.[0]?.code;
+      expect({ id, code }).toEqual({ id, code: 'not_proposer' });
+    }
+    expect(await word(control)).toEqual(record);
+    expect(await act(engine, PROPOSER, USE)).toMatchObject({ ok: true });
+  });
+
+  it('a shared word, or a vetoed one, cannot be withdrawn', async () => {
+    const { engine, control } = await boot();
+    const record = await earned(engine, control);
+    expect((await decide(engine, 'approve', APPROVER, { id: record.id })).errors).toBeUndefined();
+    const promoted = await word(control);
+    const env = await decide(engine, 'withdraw', PROPOSER, { id: record.id });
+    expect(env.errors?.[0]?.code).toBe('not_awaiting');
+    expect(await word(control)).toEqual(promoted);
+    expect(await act(engine, OTHER, USE)).toMatchObject({ ok: true });
+    expect(await act(engine, PROPOSER, 'define Task.stop stopped t=halt')).toMatchObject({
+      ok: true
+    });
+    const stop = await word(control, 'stop');
+    const veto = await write(engine, ADMIN, 'updateActionProposal', {
+      id: stop?.id,
+      archived: true
+    });
+    expect(veto.errors).toBeUndefined();
+    const vetoed = await word(control, 'stop');
+    expect(vetoed?.status).toBe('vetoed');
+    const late = await decide(engine, 'withdraw', PROPOSER, { id: stop?.id });
+    expect(late.errors?.[0]?.code).toBe('not_awaiting');
+    expect(await word(control, 'stop')).toEqual(vetoed);
+  });
+
+  it('a withdrawn word is gone on a peer and after a reboot, and frees its slot under the pending cap', async () => {
+    const pubsub = new Loopback();
+    const fill = Array.from({ length: MAX_PENDING_PER_PROPOSER - 1 }, (_, i) =>
+      wordRow(`word${i}`)
+    );
+    const {
+      engine: one,
+      control,
+      app,
+      reboot
+    } = await boot({ ...GATED, pubsub }, async (ds) => {
+      await ds.write('ActionProposal', fill);
+    });
+    const { engine: two } = await bootGated({ ...GATED, pubsub, now: () => new Date(clock.ms) }, [
+      app,
+      control
+    ]);
+    const record = await earned(one, control);
+    const another = 'define Task.stop stopped t=halt';
+    expect(await act(one, PROPOSER, another)).toMatchObject({
+      ok: false,
+      error: { code: 'pending_cap' }
+    });
+    expect(await act(two, PROPOSER, USE)).toMatchObject({ ok: true });
+    await layerOf(two).settled();
+    expect((await decide(one, 'withdraw', PROPOSER, { id: record.id })).errors).toBeUndefined();
+    const restarted = await reboot();
+    for (const engine of [one, two, restarted]) {
+      expect(await act(engine, PROPOSER, USE)).toMatchObject(unknownStart);
+      expect(layerOf(engine).nameState('app/Task', 'start', 'other', new Date(clock.ms))).toBe(
+        'free'
+      );
+      expect(layerOf(engine).pendingCount('agent', 'app', new Date(clock.ms))).toBe(
+        MAX_PENDING_PER_PROPOSER - 1
+      );
+    }
+    // The freed slot takes a new word, on the peer.
+    expect(await act(two, PROPOSER, another)).toMatchObject({ ok: true });
+  });
 });
 
 /**
@@ -590,7 +781,7 @@ describe('writing a word record directly in a gated namespace', () => {
   it.each(KEYS)('%s cannot create a word record, published or earned', async (_n, who) => {
     const { engine, control, reboot } = await boot();
     const before = await words(control);
-    for (const status of ['promoted', 'earned', 'pending']) {
+    for (const status of ['promoted', 'earned', 'pending', 'withdrawn']) {
       const env = await write(engine, who, 'createActionProposal', {
         ...wordRow('start', { status, uses: PROMOTE_USES, proposedBy: 'other' }),
         id: undefined
@@ -622,6 +813,10 @@ describe('writing a word record directly in a gated namespace', () => {
         { archived: false },
         { archived: true, status: 'promoted' },
         { archived: true, uses: 0 },
+        // Its coiner's withdrawal, written by another hand.
+        { status: 'withdrawn' },
+        { archived: true, status: 'withdrawn' },
+        { archived: true, status: 'withdrawn', decidedBy: 'agent', decidedAt: T0 },
         // By its short id, as the update resolver finds it.
         { id: start.shortId, status: 'promoted' }
       ].map((patch): [Row, Record<string, unknown>] => [start, patch]),
@@ -633,6 +828,7 @@ describe('writing a word record directly in a gated namespace', () => {
         { lastUseAt: old },
         { proposedAt: old },
         { proposedBy: 'other' },
+        { archived: true, status: 'withdrawn' },
         { id: stop.shortId, uses: PROMOTE_USES }
       ].map((patch): [Row, Record<string, unknown>] => [stop, patch])
     ];
@@ -662,6 +858,7 @@ describe('writing a word record directly in a gated namespace', () => {
     for (const list of [
       [archive, attack],
       [attack, archive],
+      [archive, { id: start.id, archived: true, status: 'withdrawn' }],
       [
         { id: stop.id, uses: PROMOTE_USES },
         { id: start.id, uses: PROMOTE_USES }
@@ -770,13 +967,13 @@ describe.skipIf(!POSTGRES_URL)('a word in a gated namespace (pg)', () => {
 
   const control = (): Dataset => datasets.get(CP) as Dataset;
 
-  async function pgBoot(): Promise<Engine> {
+  async function pgBoot(gated = true): Promise<Engine> {
     const datasetFor = (n: string): Dataset | undefined => datasets.get(n);
     const loaded = await loadPlugins({
       plugins: [
         createProposalsPlugin({
           ownedNamespaces: [ns],
-          gatedNamespaces: [ns],
+          gatedNamespaces: gated ? [ns] : [],
           pubsub: createNoopPubSub(),
           datasetFor,
           now: () => new Date(clock.ms)
@@ -816,6 +1013,47 @@ describe.skipIf(!POSTGRES_URL)('a word in a gated namespace (pg)', () => {
 
   const pgAct = (engine: Engine, who: Ctx, sketch: string) =>
     engine.act({ sketch, namespace: ns, ctx: { ...who, now: new Date(clock.ms) } });
+
+  const decideWord = (engine: Engine, op: 'approve' | 'withdraw', who: Ctx, id: unknown) =>
+    engine.mutate({
+      ctx: who,
+      frame: { [`${CP}/${op}_proposal`]: { params: { id }, fields: WORD } }
+    });
+
+  /** Stores a word on Task per name, coined by the propose-only key, each `over`; their names. */
+  async function storeWords(over: Record<string, unknown>): Promise<string[]> {
+    const names = ['stepa', 'stepb', 'stepc', 'stepd'];
+    await control().write(
+      'ActionProposal',
+      names.map((name) => wordRow(name, { targetNamespace: ns, ...over }))
+    );
+    return names;
+  }
+
+  /**
+   * `engine` shares `row`'s word only when it is promoted, its coiner holds it
+   * only while it is pending or earned, and a withdrawn one leaves its name free.
+   */
+  function expectAgrees(engine: Engine, row: Row): void {
+    const name = String(row.name);
+    const layer = layerOf(engine);
+    expect({
+      name,
+      shared: engine.schemaFor(ns).types.Task?.actions?.[name] !== undefined,
+      held: layer.pendingFor('agent')[`${ns}/Task`]?.[name] !== undefined,
+      state: layer.nameState(`${ns}/Task`, name, 'other', new Date(clock.ms))
+    }).toEqual({
+      name,
+      shared: row.status === 'promoted',
+      held: row.status === 'pending' || row.status === 'earned',
+      state: row.status === 'withdrawn' ? 'free' : 'taken'
+    });
+  }
+
+  /** This suite's stored records of `names`. */
+  async function recordsOf(names: string[]): Promise<Row[]> {
+    return (await records()).filter((r) => names.includes(String(r.name)));
+  }
 
   /** Boots with Task proposed and approved, one Task stored, and `start` coined; the engine and the record. */
   async function withWord(): Promise<{ engine: Engine; row: Row }> {
@@ -959,4 +1197,66 @@ describe.skipIf(!POSTGRES_URL)('a word in a gated namespace (pg)', () => {
     expect(rows.filter((r) => r.status === 'promoted')).toHaveLength(MAX_PUBLISHED_PER_TYPE);
     expect(rows.filter((r) => r.status === 'earned')).toHaveLength(1);
   });
+
+  it('a withdrawal racing an approval: exactly one wins, and the row, the layer and a reboot agree', async () => {
+    await withWord();
+    const names = await storeWords({ status: 'earned', uses: PROMOTE_USES, lastUseAt: T0 });
+    const engine = await pgBoot();
+    for (const [i, row] of (await recordsOf(names)).entries()) {
+      const approve = () => decideWord(engine, 'approve', APPROVER, row.id);
+      const withdraw = () => decideWord(engine, 'withdraw', PROPOSER, row.id);
+      const [approval, withdrawal] =
+        i % 2 === 0
+          ? await Promise.all([approve(), withdraw()])
+          : (await Promise.all([withdraw(), approve()])).reverse();
+      const codes = [approval, withdrawal].map((env) => env?.errors?.[0]?.code ?? 'ok');
+      expect(codes.filter((c) => c === 'ok')).toHaveLength(1);
+      expect(codes.filter((c) => c !== 'ok')).toEqual(['not_awaiting']);
+      const [stored] = await recordsOf([String(row.name)]);
+      expect(stored).toMatchObject(
+        codes[0] === 'ok'
+          ? { status: 'promoted', archived: false, decidedBy: 'owner' }
+          : { status: 'withdrawn', archived: true, decidedBy: 'agent' }
+      );
+      expectAgrees(engine, stored as Row);
+    }
+    await storageSettled();
+    const restarted = await pgBoot();
+    for (const row of await recordsOf(names)) expectAgrees(restarted, row);
+  }, 120_000);
+
+  it('a withdrawal racing the use that crosses the threshold: the row, the layer and a reboot agree', async () => {
+    for (const gated of [true, false]) {
+      await clean();
+      await withWord();
+      const names = await storeWords({ uses: PROMOTE_USES - 1, lastUseAt: new Date(clock.ms) });
+      clock.ms += USE_SPACING_MS;
+      const engine = await pgBoot(gated);
+      for (const [i, row] of (await recordsOf(names)).entries()) {
+        const name = String(row.name);
+        const withdraw = () => decideWord(engine, 'withdraw', PROPOSER, row.id);
+        // The use is recorded in its own transaction once the sketch commits. Even rows start
+        // the withdrawal beside the sketch, odd ones beside the recording.
+        const early = i % 2 === 0 ? withdraw() : undefined;
+        const used = await pgAct(engine, PROPOSER, `create Task t=y as $t; ${name} Task $t`);
+        // A withdrawal that committed before the sketch compiled leaves the word unknown to it.
+        if (!used.ok) expect(used).toMatchObject({ ok: false, refusal: { token: name } });
+        const [withdrawal] = await Promise.all([early ?? withdraw(), layerOf(engine).settled()]);
+        const code = withdrawal.errors?.[0]?.code ?? 'ok';
+        const [stored] = await recordsOf([String(row.name)]);
+        if (code === 'ok') {
+          expect(stored).toMatchObject({ status: 'withdrawn', archived: true, decidedBy: 'agent' });
+        } else {
+          // Only an ungated use promotes, and a promoted word is not withdrawn.
+          expect({ gated, code }).toEqual({ gated: false, code: 'not_awaiting' });
+          expect(stored).toMatchObject({ status: 'promoted', archived: false, uses: PROMOTE_USES });
+        }
+        expect([PROMOTE_USES - 1, PROMOTE_USES]).toContain(Number(stored?.uses));
+        expectAgrees(engine, stored as Row);
+      }
+      await storageSettled();
+      const restarted = await pgBoot(gated);
+      for (const row of await recordsOf(names)) expectAgrees(restarted, row);
+    }
+  }, 120_000);
 });

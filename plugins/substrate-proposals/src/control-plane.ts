@@ -14,7 +14,8 @@
  * ActionProposal holds the action words agents coin with `define`, whatever
  * namespace they target; only the plugin writes it, apart from an admin's
  * archive (a veto or a retire). In a gated namespace a word that has earned
- * promotion waits `earned` for `approve_proposal` on this namespace.
+ * promotion waits `earned` for `approve_proposal` on this namespace. Its
+ * proposer may take a pending or earned word back with `withdraw_proposal`.
  *
  * `supersededByCode` mirrors TypeProposal/FieldProposal — set when a namespace
  * proposed at runtime is later added to static plugin config (`ownedNamespaces`). The proposal row stays for
@@ -95,12 +96,27 @@ export function defineControlPlaneTypes(
         sketch: field.string({ indexed: false }),
         proposedBy: field.string(),
         proposedAt: field.date(),
-        /** `earned`: promotion earned in a gated namespace, awaiting approval; still the proposer's alone. */
-        status: field.enum(['pending', 'earned', 'promoted', 'vetoed', 'retired', 'superseded']),
+        /**
+         * `earned`: promotion earned in a gated namespace, awaiting approval; still the proposer's
+         * alone. `withdrawn`: taken back by its proposer while pending or earned; archived, and
+         * its name is free again.
+         */
+        status: field.enum([
+          'pending',
+          'earned',
+          'promoted',
+          'vetoed',
+          'retired',
+          'superseded',
+          'withdrawn'
+        ]),
         uses: field.number(),
         lastUseAt: field.date({ nullable: true }),
         promotedAt: field.date({ nullable: true }),
-        /** Server-set: who approved an earned word, and when; null for a word promoted on evidence. */
+        /**
+         * Server-set: who approved an earned word, or withdrew a waiting one, and when; null for a
+         * word promoted on evidence.
+         */
         decidedBy: field.string({ nullable: true }),
         decidedAt: field.date({ nullable: true }),
         resultingSchemaVersion: field.string({ nullable: true }),
@@ -191,7 +207,8 @@ function onlyArchives(params: Record<string, unknown>): boolean {
  * ({@link TRUSTED_WRITE}), because the action layer is built from them, and
  * through an archive by a holder of the drop capability in the row's
  * `targetNamespace`: archiving a pending or earned word vetoes it, a promoted
- * one retires it. The row is locked from the check to the commit, and once
+ * one retires it, and any other keeps its status (a withdrawn word stays
+ * withdrawn, its name free). The row is locked from the check to the commit, and once
  * committed goes to `archived`. Every other client create, update or delete
  * is refused. A mutate array runs per element through the guard, an array of
  * updates first locking its rows in id order; `updateMany` / `deleteMany`

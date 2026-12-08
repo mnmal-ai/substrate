@@ -2,7 +2,8 @@
  * `approve_proposal`, `reject_proposal` and `withdraw_proposal` for the
  * TypeProposal and FieldProposal rows of one namespace, and on the control
  * plane for NamespaceProposal rows and coined words (ActionProposal rows),
- * which are approved once earned and otherwise only vetoed by an archive.
+ * which are approved once earned, withdrawn by their proposer while they
+ * wait, and otherwise only vetoed by an archive.
  *
  * Each takes the row's UUID (a short id is per type, so it could name either
  * kind), finds the row in this namespace's dataset only, locks it, takes the
@@ -21,7 +22,7 @@ import {
   ResolverFrameError,
   type Row
 } from '@mnmal-ai/substrate-types';
-import { ACTIONS_CHANNEL, type ProposalActionLayer } from './action-layer.js';
+import { ACTIONS_CHANNEL, isPrivate, type ProposalActionLayer } from './action-layer.js';
 import { makeProposePolicy } from './capability.js';
 import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
@@ -175,7 +176,7 @@ function assertNotWord(kind: Kind, row: Row): void {
   if (kind !== 'ActionProposal') return;
   throw new ProposalError(
     'invalid_params',
-    `ActionProposal ${String(row.id)} is a coined word, which is neither rejected nor withdrawn: an archive of its record by a holder of the drop capability in '${String(row.targetNamespace)}' vetoes it`,
+    `ActionProposal ${String(row.id)} is a coined word, which is not rejected: an archive of its record by a holder of the drop capability in '${String(row.targetNamespace)}' vetoes it`,
     { id: row.id }
   );
 }
@@ -274,12 +275,14 @@ function rejectIn(
 
 /**
  * `withdraw_proposal { id }` in `home`: by the proposer's key only; the row
- * ends `withdrawn` and frees its name.
+ * ends `withdrawn` and frees its name. A coined word goes to `withdrawWord`.
  */
-function withdrawIn(home: Home): RegistryEntryResolver {
+function withdrawIn(
+  home: Home,
+  withdrawWord?: (ctx: RequestContext, held: Held, row: Row) => Promise<Row>
+): RegistryEntryResolver {
   return async (ctx, args) =>
     withProposal(home, args, async (kind, row, held) => {
-      assertNotWord(kind, row);
       if (resolveIdentity(ctx).id !== row.proposedBy) {
         throw new ProposalError(
           'not_proposer',
@@ -288,6 +291,9 @@ function withdrawIn(home: Home): RegistryEntryResolver {
             id: row.id
           }
         );
+      }
+      if (kind === 'ActionProposal' && withdrawWord !== undefined) {
+        return withdrawWord(ctx, held, row);
       }
       assertAwaiting(kind, row);
       return closeRow(home, ctx, held, kind, row, { status: 'withdrawn' });
@@ -432,9 +438,54 @@ export function makeControlRejectResolver(deps: ControlDecideDeps): RegistryEntr
 }
 
 /**
- * `_system_proposals/withdraw_proposal { id }` on a NamespaceProposal; the
- * propose policy guards it. A word is refused `invalid_params`.
+ * Takes back the pending or earned word `row`, held with its type's action
+ * lock, for the proposer who coined it: the record ends `withdrawn` and
+ * archived, its name free for anyone to coin again as a new record. Once the
+ * caller's transaction commits the word leaves this engine's layer and peers
+ * are told.
+ *
+ * @throws ProposalError `not_awaiting` when the word is promoted or closed
+ */
+async function withdrawWord(
+  deps: ControlDecideDeps,
+  home: Home,
+  ctx: RequestContext,
+  held: Held,
+  row: Row
+): Promise<Row> {
+  const layer = deps.layer();
+  if (layer === undefined) {
+    throw new ProposalError(
+      'engine_not_wired',
+      'withdraw_proposal runs once the plugin has started'
+    );
+  }
+  if (!isPrivate(row.status) || row.archived === true) {
+    const state = row.archived === true ? 'archived' : `status ${String(row.status)}`;
+    throw new ProposalError(
+      'not_awaiting',
+      `ActionProposal ${String(row.id)} is not pending or earned, so it cannot be withdrawn (${state}); a shared word is retired by an archive`,
+      { id: row.id, status: row.status ?? null }
+    );
+  }
+  const withdrawn = await closeRow(home, ctx, held, 'ActionProposal', row, {
+    status: 'withdrawn',
+    archived: true,
+    decidedBy: row.proposedBy,
+    decidedAt: deps.now()
+  });
+  await notifyAfterCommit(held, async () => {
+    layer.apply(withdrawn);
+    await deps.namespace.pubsub.notify(ACTIONS_CHANNEL, String(withdrawn.id));
+  });
+  return withdrawn;
+}
+
+/**
+ * `_system_proposals/withdraw_proposal { id }` on a NamespaceProposal, or on a
+ * pending or earned word by the key that coined it; the propose policy guards it.
  */
 export function makeControlWithdrawResolver(deps: ControlDecideDeps): RegistryEntryResolver {
-  return withdrawIn(controlHome(deps));
+  const home = controlHome(deps);
+  return withdrawIn(home, (ctx, held, row) => withdrawWord(deps, home, ctx, held, row));
 }
