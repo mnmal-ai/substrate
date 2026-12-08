@@ -269,6 +269,40 @@ export function assertNotEngineInjected(fieldName: string): void {
   }
 }
 
+/** The longest proposed field name: longer ones are stored under a cut, hashed column name. */
+export const MAX_FIELD_NAME = 60;
+/** The form storage gives a column whose field name it had to fold or cut. */
+const HASHED_COLUMN_FORM = /^[a-z0-9_]*_[0-9a-f]{8}$/;
+
+/**
+ * Refuse a new field whose stored column could be another field's. Storage
+ * folds a name to lower case and, when that changed it or it is too long,
+ * appends eight hex characters of a hash. So a name is refused when it is too
+ * long, already has that hashed form, or differs from one of `siblings` (the
+ * type's other field names) only by case. The resolvers call it, not apply: a
+ * stored proposal still replays.
+ *
+ * @throws ProposalError `invalid_params` naming `fieldName`
+ */
+export function assertStorableFieldName(fieldName: string, siblings: Iterable<string>): void {
+  const refuse = (why: string): never => {
+    throw new ProposalError('invalid_params', `field name '${fieldName}' ${why}`, {
+      param: 'fieldName',
+      fieldName
+    });
+  };
+  if (fieldName.length > MAX_FIELD_NAME) refuse(`is longer than ${MAX_FIELD_NAME} characters`);
+  if (HASHED_COLUMN_FORM.test(fieldName)) {
+    refuse('ends in an underscore and eight hex characters, a form reserved for storage');
+  }
+  const folded = fieldName.toLowerCase();
+  for (const sibling of siblings) {
+    if (sibling !== fieldName && sibling.toLowerCase() === folded) {
+      refuse(`differs from the field '${sibling}' only by case`);
+    }
+  }
+}
+
 /**
  * Check that `spec` parses, so a proposal can be refused before any row is
  * written for it.

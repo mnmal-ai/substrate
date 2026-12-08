@@ -54,7 +54,11 @@ import {
   writeInTx
 } from './engine-write.js';
 import { ProposalError } from './errors.js';
-import { assertNotEngineInjected, type FieldSpecJson } from './field-spec-json.js';
+import {
+  assertNotEngineInjected,
+  assertStorableFieldName,
+  type FieldSpecJson
+} from './field-spec-json.js';
 import { BLOCKS_NAME, HOLDS_NAME_STATUS } from './gate.js';
 import { storedType } from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
@@ -129,7 +133,10 @@ export function makeProposeTypeResolver(
         (ns) => canReadNamespace(ctx.identity, ns)
       )
     );
-    for (const name of Object.keys(input.fields)) assertNotEngineInjected(name);
+    for (const name of Object.keys(input.fields)) {
+      assertNotEngineInjected(name);
+      assertStorableFieldName(name, Object.keys(input.fields));
+    }
     if (input.actions !== undefined) {
       const engine = deps.registryStore.getBinding(deps.namespace).engine;
       assertValidTypeActions(

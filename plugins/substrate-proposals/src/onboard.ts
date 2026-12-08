@@ -283,7 +283,10 @@ export function buildOnboardBody(
         'Check kind, nesting, type spellings, onDelete and crossRef targets.',
       invalid_params:
         'A required param is missing or malformed: typeName / targetType / fieldName must match ' +
-        '[A-Za-z_][A-Za-z0-9_]*, fields must be a non-empty object, proposedReason a string.',
+        '[A-Za-z_][A-Za-z0-9_]*, fields must be a non-empty object, proposedReason a string. ' +
+        'A new field name is at most 60 characters, may not be lower case ending in an ' +
+        'underscore and eight hex characters, and may not differ from another field of the ' +
+        'type only by case.',
       proposal_changed:
         "propose_index found the type's proposal changed while it ran: an add or orderedBy, or a " +
         'remove that retracts a declaration from a proposed type. Nothing was stored; retry.'
@@ -353,11 +356,11 @@ export function buildOnboardBody(
   };
 }
 
-/** The onboard section for the approval gate `gate` configures. */
 const BORN_GATED =
   'A namespace approved while new namespaces were gated stays gated, whatever the config ' +
   'says now, and gatedNamespaces does not list it.';
 
+/** The onboard section for the approval gate `gate` configures. */
 function approvalGateOf(gate: GateConfig): OnboardBody['approvalGate'] {
   const listed = gate.gatedNamespaces ?? [];
   const newNamespacesWait = gate.gateNewNamespaces ?? false;
