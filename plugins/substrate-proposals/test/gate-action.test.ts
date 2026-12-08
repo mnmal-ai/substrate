@@ -260,6 +260,23 @@ describe('a word in a gated namespace', () => {
     expect(await act(restarted, PROPOSER, USE)).toMatchObject({ ok: true });
   });
 
+  it("a use of an earned word takes no row lock, and a pending word's uses still count", async () => {
+    const { engine, control } = await boot();
+    const record = await earned(engine, control);
+    expect(await act(engine, PROPOSER, 'define Task.stop stopped t=halt')).toMatchObject({
+      ok: true
+    });
+    // A counted use is recorded in its own control-plane transaction, holding the word's row.
+    const transactions = vi.spyOn(control, 'withTransaction');
+    await use(engine, 2, PROPOSER, 'stop Task #1');
+    expect(transactions).toHaveBeenCalledTimes(2);
+    expect(await word(control, 'stop')).toMatchObject({ status: 'pending', uses: 2 });
+    transactions.mockClear();
+    await use(engine, 2);
+    expect(transactions).not.toHaveBeenCalled();
+    expect(await word(control)).toEqual(record);
+  });
+
   it('approval publishes it for everyone', async () => {
     const { engine, control, reboot } = await boot();
     const record = await earned(engine, control);

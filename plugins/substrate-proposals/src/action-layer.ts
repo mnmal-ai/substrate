@@ -258,13 +258,15 @@ export class ProposalActionLayer implements ActionLayer {
 
   /**
    * Records a use of each of the proposer's pending words in the background;
-   * never throws. A use of an earned word is not counted.
+   * never throws. A use of an earned word is not counted, and takes no lock.
    */
   used(identityId: string, actions: ReadonlyArray<{ type: string; name: string }>, at: Date): void {
     const words = this.#pending.get(identityId);
     for (const { type, name } of actions) {
-      const id = words?.get(`${type}.${name}`)?.row.id;
-      if (id === undefined) continue;
+      const row = words?.get(`${type}.${name}`)?.row;
+      // An earned word never returns to pending, so a cached status other than pending is final.
+      if (row === undefined || row.status !== 'pending') continue;
+      const id = row.id;
       const work = this.#recordUse(id, at).catch((err: unknown) =>
         this.#report('_system_proposals.action_use_failed', { id, type, name, error: message(err) })
       );
