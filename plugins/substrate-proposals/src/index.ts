@@ -156,7 +156,7 @@ export function createProposalsPlugin(config: ProposalsPluginConfig): Coordinato
       resolver: makeProposeFieldResolver(deps),
       policy
     });
-    const decide = { namespace: deps.namespace, registryStore, type: deps, field: deps };
+    const decide = { namespace: deps.namespace, registryStore, type: deps, field: deps, now };
     registerArgs.registry.register('approve_proposal', {
       kind: 'mutation',
       resolver: makeApproveProposalResolver(decide),

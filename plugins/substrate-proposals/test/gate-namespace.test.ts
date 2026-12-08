@@ -366,7 +366,8 @@ describe('a new namespace under gateNewNamespaces', () => {
   );
 
   it('only its proposer withdraws it, and that frees the name', async () => {
-    const { engine } = await boot();
+    const clock = new Date('2026-06-01T00:00:00Z');
+    const { engine } = await boot({ ...NEW, now: () => clock });
     const row = await waiting(engine);
     const other = as('agent2', ['read', 'mutate', 'substrate.propose']);
     expect((await decide(engine, 'withdraw', other, { id: row.id })).errors?.[0]?.code).toBe(
@@ -377,8 +378,13 @@ describe('a new namespace under gateNewNamespaces', () => {
       'policy_denied'
     );
     const withdrawn = await decided(engine, 'withdraw', PROPOSER, { id: row.id });
-    expect(withdrawn).toMatchObject({ status: 'withdrawn', applied: false });
-    expect(withdrawn.decidedBy ?? null).toBeNull();
+    expect(withdrawn).toMatchObject({
+      status: 'withdrawn',
+      applied: false,
+      archived: false,
+      decidedBy: 'agent',
+      decidedAt: clock
+    });
     expect(engine.namespaceState('lab')).toBe('absent');
     expect((await decide(engine, 'approve', APPROVER, { id: row.id })).errors?.[0]?.code).toBe(
       'not_awaiting'

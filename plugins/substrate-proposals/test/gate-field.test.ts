@@ -408,7 +408,8 @@ describe('a field proposal in a gated namespace', () => {
   });
 
   it('only the proposer can withdraw, and withdrawing frees the field name', async () => {
-    const { engine, app } = await boot(GATED);
+    const clock = new Date('2026-06-01T00:00:00Z');
+    const { engine, app } = await boot({ ...GATED, now: () => clock });
     const row = await proposeField(engine, { fieldName: 'owner', fieldSpec: OWNER });
     const other = as('other', ['read', 'mutate', 'substrate.propose']);
     const denied = await decide(engine, 'withdraw', other, { id: row.id });
@@ -418,8 +419,12 @@ describe('a field proposal in a gated namespace', () => {
     const env = await decide(engine, 'withdraw', PROPOSER, { id: row.id });
     expect(env.errors).toBeUndefined();
     const withdrawn = env.data?.['app/withdraw_proposal'] as Row;
-    expect(withdrawn.status).toBe('withdrawn');
-    expect(withdrawn.decidedBy ?? null).toBeNull();
+    expect(withdrawn).toMatchObject({
+      status: 'withdrawn',
+      decidedBy: 'agent',
+      decidedAt: clock,
+      archived: false
+    });
     expect(fieldsOf(engine)?.owner).toBeUndefined();
 
     const again = await proposeField(engine, { fieldName: 'owner', fieldSpec: OWNER });

@@ -13,6 +13,8 @@ import type { PubSub } from '../src/config.js';
 import { ADMIN, APPROVER, as, bootGated, PROPOSER } from './_gate.js';
 
 const GATED = { gatedNamespaces: ['app'] };
+/** The plugin's clock where a test fixes it: every decision is stamped by it. */
+const CLOCK = new Date('2026-06-01T00:00:00Z');
 const STRING = { kind: 'scalar', type: 'string' };
 const ROW = {
   id: true,
@@ -108,7 +110,7 @@ describe('a type proposal in a gated namespace', () => {
 
   it('approval applies it and records who decided', async () => {
     const { pubsub, notes } = recording();
-    const { engine } = await bootGated({ ...GATED, pubsub });
+    const { engine } = await bootGated({ ...GATED, pubsub, now: () => CLOCK });
     const row = await propose(engine, 'Shipment');
     const env = await engine.mutate({
       ctx: APPROVER,
@@ -131,9 +133,9 @@ describe('a type proposal in a gated namespace', () => {
       status: 'applied',
       applied: true,
       decidedBy: 'owner',
+      decidedAt: CLOCK,
       decisionReason: 'fine'
     });
-    expect(approved.decidedAt).toBeDefined();
     expect(engine.schemaFor('app').types.Shipment).toBeDefined();
     expect(notes).toEqual([`_substrate_proposals_app:${String(row.id)}`]);
     const use = await engine.mutate({
@@ -242,7 +244,7 @@ describe('a type proposal in a gated namespace', () => {
   });
 
   it('only the proposer can withdraw, and withdrawing frees the name', async () => {
-    const { engine, app } = await bootGated(GATED);
+    const { engine, app } = await bootGated({ ...GATED, now: () => CLOCK });
     const row = await propose(engine, 'Shipment');
     const other = as('other', ['read', 'mutate', 'substrate.propose']);
     const denied = await decide(engine, 'withdraw', other, { id: row.id });
@@ -255,9 +257,13 @@ describe('a type proposal in a gated namespace', () => {
     const env = await decide(engine, 'withdraw', PROPOSER, { id: row.id });
     expect(env.errors).toBeUndefined();
     const withdrawn = env.data?.['app/withdraw_proposal'] as Row;
-    expect(withdrawn.status).toBe('withdrawn');
-    // A never-written nullable field reads as absent on memory and null on Postgres.
-    expect(withdrawn.decidedBy ?? null).toBeNull();
+    // Stamped as every decision is: by the withdrawing key, on the plugin's clock; not archived.
+    expect(withdrawn).toMatchObject({
+      status: 'withdrawn',
+      decidedBy: 'agent',
+      decidedAt: CLOCK,
+      archived: false
+    });
     expect(engine.schemaFor('app').types.Shipment).toBeUndefined();
 
     const again = await propose(engine, 'Shipment');

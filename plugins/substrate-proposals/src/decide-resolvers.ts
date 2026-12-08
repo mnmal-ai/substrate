@@ -57,6 +57,8 @@ export interface DecideDeps {
   registryStore: RegistryStore;
   type: ProposeTypeResolverDeps;
   field: ProposeFieldResolverDeps;
+  /** The plugin's clock, which every decision time comes from. */
+  now: () => Date;
 }
 
 /** The control plane's decide resolvers; `layer` is the coined-word layer, built at start. */
@@ -64,7 +66,7 @@ export interface ControlDecideDeps {
   namespace: ProposeNamespaceResolverDeps;
   registryStore: RegistryStore;
   layer: () => ProposalActionLayer | undefined;
-  /** The plugin's clock, which a word's decision times come from, as its other times do. */
+  /** The plugin's clock, which every decision time comes from, as a word's other times do. */
   now: () => Date;
   /** The propose policy, which withdrawing a NamespaceProposal needs on the control plane. */
   proposePolicy: Policy;
@@ -74,12 +76,13 @@ type Kind = 'TypeProposal' | 'FieldProposal' | 'NamespaceProposal' | 'ActionProp
 /** A decision's args, with the dataset the row was read from. */
 type Held = ResolverArgs & { dataset: Dataset };
 
-/** Where a decision finds its rows: the namespace holding them, its dataset, and their kinds. */
+/** Where a decision finds its rows: the namespace holding them, its dataset, their kinds, and the clock. */
 interface Home {
   namespace: string;
   registryStore: RegistryStore;
   dataset: () => Dataset;
   kinds: readonly Kind[];
+  now: () => Date;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -89,7 +92,8 @@ function homeOf(deps: DecideDeps): Home {
     namespace: deps.namespace,
     registryStore: deps.registryStore,
     dataset: () => deps.type.dataset,
-    kinds: ['TypeProposal', 'FieldProposal']
+    kinds: ['TypeProposal', 'FieldProposal'],
+    now: deps.now
   };
 }
 
@@ -102,7 +106,8 @@ function controlHome(
     namespace,
     registryStore: deps.registryStore,
     dataset: () => deps.registryStore.getBinding(namespace).dataset,
-    kinds
+    kinds,
+    now: deps.now
   };
 }
 
@@ -198,13 +203,14 @@ function reasonOf(args: ResolverArgs): string | undefined {
   return reason ?? undefined;
 }
 
-/** The signed caller, now, and `reason`. */
-function decisionOf(ctx: RequestContext, reason: string | undefined): Decision {
-  return {
-    decidedBy: resolveIdentity(ctx).id,
-    decidedAt: new Date(),
-    decisionReason: reason ?? null
-  };
+/** The signed caller, the time `at`, and `reason`. */
+function decisionOf(ctx: RequestContext, reason: string | undefined, at: Date): Decision {
+  return { decidedBy: resolveIdentity(ctx).id, decidedAt: at, decisionReason: reason ?? null };
+}
+
+/** Who withdrew a proposal and when: the signed caller, its proposer, by the plugin's clock. */
+function withdrawalOf(ctx: RequestContext, home: Home): { decidedBy: string; decidedAt: Date } {
+  return { decidedBy: resolveIdentity(ctx).id, decidedAt: home.now() };
 }
 
 /** Writes `patch` onto `row` as the plugin's own update, past the update policy; the row as stored. */
@@ -248,10 +254,10 @@ export function makeApproveProposalResolver(deps: DecideDeps): RegistryEntryReso
       assertNotProposer(ctx, row);
       if (kind === 'TypeProposal') {
         assertTypeStillApplies(deps.type, row);
-        return applyTypeRow(deps.type, ctx, held, row, decisionOf(ctx, reason));
+        return applyTypeRow(deps.type, ctx, held, row, decisionOf(ctx, reason, deps.now()));
       }
       assertFieldStillApplies(deps.field, row);
-      return applyFieldRow(deps.field, ctx, held, row, decisionOf(ctx, reason));
+      return applyFieldRow(deps.field, ctx, held, row, decisionOf(ctx, reason, deps.now()));
     });
   };
 }
@@ -275,7 +281,7 @@ function rejectIn(
       assertAwaiting(kind, row);
       return closeRow(home, ctx, held, kind, row, {
         status: 'rejected',
-        ...decisionOf(ctx, reason)
+        ...decisionOf(ctx, reason, home.now())
       });
     });
   };
@@ -283,7 +289,8 @@ function rejectIn(
 
 /**
  * `withdraw_proposal { id }` in `home`: by the proposer's key only; the row
- * ends `withdrawn` and frees its name. A coined word goes to `withdrawWord`.
+ * ends `withdrawn`, stamped with who withdrew it and when, and frees its
+ * name. A coined word goes to `withdrawWord`.
  */
 function withdrawIn(
   home: Home,
@@ -304,7 +311,10 @@ function withdrawIn(
         return withdrawWord(ctx, held, row);
       }
       assertAwaiting(kind, row);
-      return closeRow(home, ctx, held, kind, row, { status: 'withdrawn' });
+      return closeRow(home, ctx, held, kind, row, {
+        status: 'withdrawn',
+        ...withdrawalOf(ctx, home)
+      });
     });
 }
 
@@ -398,7 +408,7 @@ async function approveWord(
   if (row.status === 'earned' && row.archived !== true) {
     checkStoredWord(deps.registryStore, engine, row);
   }
-  const decision = { ...decisionOf(ctx, undefined), decidedAt: deps.now() };
+  const decision = decisionOf(ctx, undefined, deps.now());
   const approved = await layer.approve(row.id, decision, held.dataset);
   await notifyAfterCommit(held, async () => {
     layer.apply(approved);
@@ -436,7 +446,8 @@ export function makeControlApproveResolver(deps: ControlDecideDeps): RegistryEnt
       assertAwaiting(kind, row);
       assertNotProposer(ctx, row);
       await assertNamespaceStillApplies(deps.namespace, held, row);
-      return applyNamespaceRow(deps.namespace, ctx, held, row, decisionOf(ctx, reason));
+      const decision = decisionOf(ctx, reason, deps.now());
+      return applyNamespaceRow(deps.namespace, ctx, held, row, decision);
     });
   };
 }
@@ -487,8 +498,7 @@ async function withdrawWord(
   const withdrawn = await closeRow(home, ctx, held, 'ActionProposal', row, {
     status: 'withdrawn',
     archived: true,
-    decidedBy: row.proposedBy,
-    decidedAt: deps.now()
+    ...withdrawalOf(ctx, home)
   });
   await notifyAfterCommit(held, async () => {
     layer.apply(withdrawn);
