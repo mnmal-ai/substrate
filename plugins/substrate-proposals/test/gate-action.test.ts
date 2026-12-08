@@ -677,15 +677,33 @@ describe('withdrawing a word', () => {
     expect(await act(engine, PROPOSER, USE)).toMatchObject({ ok: true });
   });
 
-  it('a shared word, or a vetoed one, cannot be withdrawn', async () => {
-    const { engine, control } = await boot();
+  it('a shared, retired, vetoed or superseded word cannot be withdrawn', async () => {
+    const superseded = wordRow('halt', {
+      status: 'superseded',
+      supersededByCode: true,
+      archived: true
+    });
+    const { engine, control } = await boot(GATED, async (ds) => {
+      await ds.write('ActionProposal', [superseded]);
+    });
+    /** Its coiner's withdraw of `name`'s record is refused, and the record is unchanged. */
+    const refused = async (name: string): Promise<void> => {
+      const before = await word(control, name);
+      const env = await decide(engine, 'withdraw', PROPOSER, { id: before?.id });
+      expect({ name, code: env.errors?.[0]?.code }).toEqual({ name, code: 'not_awaiting' });
+      expect(await word(control, name)).toEqual(before);
+    };
     const record = await earned(engine, control);
     expect((await decide(engine, 'approve', APPROVER, { id: record.id })).errors).toBeUndefined();
-    const promoted = await word(control);
-    const env = await decide(engine, 'withdraw', PROPOSER, { id: record.id });
-    expect(env.errors?.[0]?.code).toBe('not_awaiting');
-    expect(await word(control)).toEqual(promoted);
+    await refused('start');
     expect(await act(engine, OTHER, USE)).toMatchObject({ ok: true });
+    const retire = await write(engine, ADMIN, 'updateActionProposal', {
+      id: record.id,
+      archived: true
+    });
+    expect(retire.errors).toBeUndefined();
+    expect((await word(control))?.status).toBe('retired');
+    await refused('start');
     expect(await act(engine, PROPOSER, 'define Task.stop stopped t=halt')).toMatchObject({
       ok: true
     });
@@ -695,11 +713,9 @@ describe('withdrawing a word', () => {
       archived: true
     });
     expect(veto.errors).toBeUndefined();
-    const vetoed = await word(control, 'stop');
-    expect(vetoed?.status).toBe('vetoed');
-    const late = await decide(engine, 'withdraw', PROPOSER, { id: stop?.id });
-    expect(late.errors?.[0]?.code).toBe('not_awaiting');
-    expect(await word(control, 'stop')).toEqual(vetoed);
+    expect((await word(control, 'stop'))?.status).toBe('vetoed');
+    await refused('stop');
+    await refused('halt');
   });
 
   it('a withdrawn word is gone on a peer and after a reboot, and frees its slot under the pending cap', async () => {

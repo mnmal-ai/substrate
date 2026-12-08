@@ -9,7 +9,9 @@
  * kind), finds the row in this namespace's dataset only, locks it, takes the
  * proposal lock its propose resolver takes, and reads the row again under
  * that lock, so two decisions on one row, or a decision and a propose of the
- * same name, run one after the other. Only an `awaiting` row is decided.
+ * same name, run one after the other. Only an `awaiting` row is decided; a
+ * word only once it has earned promotion (approve), or while it is pending
+ * or earned (withdraw).
  * Every write that sets a decision field is the plugin's own (trusted).
  */
 
