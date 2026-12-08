@@ -3,7 +3,9 @@
 import { Engine, loadPlugins, MemoryEdgesStore } from '@mnmal-ai/substrate-core';
 import { MemoryDataset, MemoryDatasetRegistry } from '@mnmal-ai/substrate-dataset-memory';
 import type { RequestContext } from '@mnmal-ai/substrate-types';
-import type { ProposalsPluginConfig } from '../src/config.js';
+import { vi } from 'vitest';
+import type { ProposalActionLayer } from '../src/action-layer.js';
+import type { ProposalsPluginConfig, PubSub } from '../src/config.js';
 import { createNoopPubSub, createProposalsPlugin } from '../src/index.js';
 
 const T0 = new Date('2026-05-06T00:00:00Z');
@@ -59,3 +61,26 @@ export function as(id: string, capabilities: string[]): Partial<RequestContext> 
 export const PROPOSER = as('agent', ['read', 'mutate', 'substrate.propose']);
 export const APPROVER = as('owner', ['read', 'mutate', 'substrate.approve']);
 export const ADMIN = as('root', ['read', 'mutate', 'substrate.propose', 'admin']);
+
+/** In-process PubSub: every listener of a channel is called in turn by notify. */
+export class Loopback implements PubSub {
+  readonly #handlers = new Map<string, Array<(payload: string) => void | Promise<void>>>();
+
+  async listen(channel: string, handler: (payload: string) => void | Promise<void>): Promise<void> {
+    this.#handlers.set(channel, [...(this.#handlers.get(channel) ?? []), handler]);
+  }
+
+  async notify(channel: string, payload: string): Promise<void> {
+    for (const handler of this.#handlers.get(channel) ?? []) await handler(payload);
+  }
+}
+
+// Captures each engine's action layer as onStart installs it, to wait for its uses.
+const installs = vi.spyOn(Engine.prototype, 'setActionLayer');
+
+/** The coined-word layer onStart installed on `engine`. */
+export function layerOf(engine: Engine): ProposalActionLayer {
+  const layer = installs.mock.calls[installs.mock.contexts.lastIndexOf(engine)]?.[0];
+  if (layer === undefined) throw new Error('no action layer');
+  return layer as ProposalActionLayer;
+}

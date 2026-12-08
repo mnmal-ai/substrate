@@ -17,7 +17,7 @@ import type { ProposalsPluginConfig, PubSub } from '../src/config.js';
 import { createProposalsPlugin } from '../src/index.js';
 import { CLUSTER_DROP_CHANNEL } from '../src/multi-instance.js';
 import { CLUSTER_CHANNEL } from '../src/propose-namespace-resolver.js';
-import { ADMIN, APPROVER, as, bootGated, PROPOSER } from './_gate.js';
+import { ADMIN, APPROVER, as, bootGated, Loopback, PROPOSER } from './_gate.js';
 
 type Ctx = Partial<RequestContext>;
 
@@ -219,19 +219,6 @@ function recording(): { pubsub: PubSub; notes: string[] } {
       }
     }
   };
-}
-
-/** In-process PubSub: every listener of a channel is called in turn by notify. */
-class Loopback implements PubSub {
-  readonly #handlers = new Map<string, Array<(payload: string) => void | Promise<void>>>();
-
-  async listen(channel: string, handler: (payload: string) => void | Promise<void>): Promise<void> {
-    this.#handlers.set(channel, [...(this.#handlers.get(channel) ?? []), handler]);
-  }
-
-  async notify(channel: string, payload: string): Promise<void> {
-    for (const handler of this.#handlers.get(channel) ?? []) await handler(payload);
-  }
 }
 
 /** One engine on the shared `datasets`, told of its peers through `pubsub`; its metrics go to `metric`. */

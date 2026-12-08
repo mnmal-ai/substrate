@@ -34,13 +34,12 @@ import {
   LAPSE_MS,
   MAX_PUBLISHED_PER_TYPE,
   PROMOTE_USES,
-  type ProposalActionLayer,
   USE_SPACING_MS
 } from '../src/action-layer.js';
-import type { ProposalsPluginConfig, PubSub } from '../src/config.js';
+import type { ProposalsPluginConfig } from '../src/config.js';
 import { CONTROL_NAMESPACE } from '../src/control-plane.js';
 import { createNoopPubSub, createProposalsPlugin, storageSettled } from '../src/index.js';
-import { ADMIN, APPROVER, as, bootGated, PROPOSER } from './_gate.js';
+import { ADMIN, APPROVER, as, bootGated, Loopback, layerOf, PROPOSER } from './_gate.js';
 import { deleteNamespaces } from './_layout.js';
 
 type Ctx = Partial<RequestContext>;
@@ -94,15 +93,6 @@ const clock = { ms: T0.getTime() };
 beforeEach(() => {
   clock.ms = T0.getTime();
 });
-
-// Captures each engine's action layer as onStart installs it, to wait for its uses.
-const installs = vi.spyOn(Engine.prototype, 'setActionLayer');
-
-function layerOf(engine: Engine): ProposalActionLayer {
-  const layer = installs.mock.calls[installs.mock.contexts.lastIndexOf(engine)]?.[0];
-  if (layer === undefined) throw new Error('no action layer');
-  return layer as ProposalActionLayer;
-}
 
 /** A stored ActionProposal record of `name` on app/Task. */
 function wordRow(name: string, over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -514,7 +504,7 @@ describe('a word in a gated namespace', () => {
   });
 
   it('a peer engine does not publish an earned word, and publishes it once approved', async () => {
-    const pubsub = loopbackPubSub();
+    const pubsub = new Loopback();
     const { engine: one, control, app } = await boot({ ...GATED, pubsub });
     const { engine: two } = await bootGated({ ...GATED, pubsub, now: () => new Date(clock.ms) }, [
       app,
@@ -739,19 +729,6 @@ describe('writing a word record directly in a gated namespace', () => {
     await expectNeitherSharedAfterReboot(reboot);
   });
 });
-
-/** Engines in one process sharing one PubSub: each notify reaches every listener. */
-function loopbackPubSub(): PubSub {
-  const handlers = new Map<string, Array<(payload: string) => void | Promise<void>>>();
-  return {
-    listen: async (channel, handler) => {
-      handlers.set(channel, [...(handlers.get(channel) ?? []), handler]);
-    },
-    notify: async (channel, payload) => {
-      for (const handler of handlers.get(channel) ?? []) await handler(payload);
-    }
-  };
-}
 
 /**
  * Resolves once a statement waits for backend `holder`'s transaction to end on
