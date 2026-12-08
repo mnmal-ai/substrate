@@ -35,11 +35,10 @@ import { isProposableNamespace } from './control-plane.js';
 import { ensureStorageAfterCommit } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import type { FieldSpecJson } from './field-spec-json.js';
-import { hasGatedRow, LIVE_NAMESPACE, LIVE_PROPOSAL } from './gate.js';
+import { hasGatedRow, isLiveProposal, LIVE_NAMESPACE, LIVE_PROPOSAL } from './gate.js';
 import { defineProposalTypes } from './namespace.js';
 import { CLUSTER_CHANNEL } from './propose-namespace-resolver.js';
 import type { RegistryStore } from './registry-store.js';
-import { isLiveProposal } from './row-lock.js';
 
 /** A TypeProposal row as `applyTypeProposal` takes it; its actions are checked there. */
 export function storedType(

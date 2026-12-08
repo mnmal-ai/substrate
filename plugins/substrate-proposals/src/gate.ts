@@ -7,8 +7,6 @@ export const DEFAULT_APPROVE_CAPABILITY = 'substrate.approve';
 /** The reserved control-plane namespace, which is never gated. */
 const CONTROL_PLANE = '_system_proposals';
 
-export type ProposalStatus = 'awaiting' | 'applied' | 'rejected' | 'withdrawn';
-
 export interface GateConfig {
   /** Namespaces whose proposals await approval; '*' means every owned or hot-added namespace. */
   gatedNamespaces?: readonly string[];
@@ -21,11 +19,10 @@ export class Gate {
   readonly gateNewNamespaces: boolean;
   readonly configured: boolean;
   readonly #listed: ReadonlySet<string>;
+  readonly #bornGated: (ns: string) => boolean;
 
-  constructor(
-    config: GateConfig,
-    private readonly bornGated: (ns: string) => boolean
-  ) {
+  constructor(config: GateConfig, bornGated: (ns: string) => boolean) {
+    this.#bornGated = bornGated;
     this.#listed = new Set(config.gatedNamespaces ?? []);
     this.approveCapability = config.approveCapability ?? DEFAULT_APPROVE_CAPABILITY;
     this.gateNewNamespaces = config.gateNewNamespaces ?? false;
@@ -35,7 +32,7 @@ export class Gate {
   /** True when config lists `ns` or '*', or `bornGated(ns)`. Never true for the control plane. */
   isGated(ns: string): boolean {
     if (ns === CONTROL_PLANE) return false;
-    return this.#listed.has('*') || this.#listed.has(ns) || this.bornGated(ns);
+    return this.#listed.has('*') || this.#listed.has(ns) || this.#bornGated(ns);
   }
 
   /** Listed names that are neither '*' nor in `known`. */
@@ -45,17 +42,12 @@ export class Gate {
   }
 }
 
-/** Whether a stored proposal row still holds its name: not archived, not rejected, not withdrawn. */
-export function blocksName(row: Record<string, unknown>): boolean {
-  return row.archived !== true && row.status !== 'rejected' && row.status !== 'withdrawn';
-}
-
-/** The status half of {@link blocksName} as a where clause: no status, awaiting or applied. */
+/** The statuses with which a stored proposal row holds its name: none, awaiting or applied. */
 export const HOLDS_NAME_STATUS: WhereClause = {
   OR: [{ status: { eq: null } }, { status: { in: ['awaiting', 'applied'] } }]
 };
 
-/** {@link blocksName} as a where clause, for reading the rows that hold a name. */
+/** The rows that hold a name: not archived, and neither rejected nor withdrawn. */
 export const BLOCKS_NAME: WhereClause = { AND: [{ archived: { eq: false } }, HOLDS_NAME_STATUS] };
 
 /** Whether a row's status lets it be live: applied, or none (a row from before the gate). */
@@ -73,7 +65,24 @@ export const LIVE_NAMESPACE: WhereClause = {
   AND: [{ applied: { eq: true } }, { archived: { eq: false } }, LIVE_STATUS]
 };
 
-/** `isLiveProposal` (row-lock.ts) as a where clause: the TypeProposal and FieldProposal rows boot replays. */
+/**
+ * Whether boot applies a proposal row: the predicate replay reads stored rows
+ * by ({@link LIVE_PROPOSAL}). A row marked applied whose status says it is
+ * awaiting, rejected or withdrawn is not live.
+ */
+export function isLiveProposal(row: Record<string, unknown>): boolean {
+  return (
+    row.applied === true &&
+    row.supersededByCode === false &&
+    row.archived === false &&
+    liveStatus(row)
+  );
+}
+
+/** The flags a row starts with when nothing is known of it: as live as it can be. */
+export const LIVE = { applied: true, supersededByCode: false, archived: false };
+
+/** {@link isLiveProposal} as a where clause: the TypeProposal and FieldProposal rows boot replays. */
 export const LIVE_PROPOSAL: WhereClause = {
   AND: [
     { applied: { eq: true } },

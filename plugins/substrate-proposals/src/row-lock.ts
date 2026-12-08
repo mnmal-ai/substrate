@@ -1,8 +1,7 @@
 /**
- * The stored proposal row a gate checks: whether boot applies it, and how the
- * gate holds it still (found as the write finds it, locked until the write's
- * transaction ends, and, for a mutate array, locked with the array's other
- * rows in id order).
+ * How a gate holds the stored proposal row it checks still: found as the
+ * write finds it, locked until the write's transaction ends, and, for a
+ * mutate array, locked with the array's other rows in id order.
  */
 
 import { resolveEntityRows } from '@mnmal-ai/substrate-sdk';
@@ -15,24 +14,6 @@ import {
   ResolverFrameError,
   type Row
 } from '@mnmal-ai/substrate-types';
-import { liveStatus } from './gate.js';
-
-/**
- * Whether boot applies a proposal row: the predicate replay reads stored rows
- * by (`LIVE_PROPOSAL` in gate.ts). A row marked applied whose status says it
- * is awaiting, rejected or withdrawn is not live.
- */
-export function isLiveProposal(row: Record<string, unknown>): boolean {
-  return (
-    row.applied === true &&
-    row.supersededByCode === false &&
-    row.archived === false &&
-    liveStatus(row)
-  );
-}
-
-/** The flags a row starts with when nothing is known of it: as live as it can be. */
-export const LIVE = { applied: true, supersededByCode: false, archived: false };
 
 /** `raw` as `coerceId` takes it: a string or a number, else nothing. */
 function idOf(raw: unknown): Id | undefined {

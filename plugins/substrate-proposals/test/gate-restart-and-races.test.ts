@@ -25,9 +25,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ACTIONS_CHANNEL, PROMOTE_USES, USE_SPACING_MS } from '../src/action-layer.js';
 import type { ProposalsPluginConfig, PubSub } from '../src/config.js';
 import { CONTROL_NAMESPACE } from '../src/control-plane.js';
+import { isLiveProposal } from '../src/gate.js';
 import { createNoopPubSub, createProposalsPlugin, storageSettled } from '../src/index.js';
 import { CLUSTER_CHANNEL } from '../src/propose-namespace-resolver.js';
-import { isLiveProposal } from '../src/row-lock.js';
 import { ADMIN, APPROVER, as, bootGated, Loopback, layerOf, PROPOSER } from './_gate.js';
 import { deleteNamespaces } from './_layout.js';
 

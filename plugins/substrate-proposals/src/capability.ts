@@ -18,10 +18,10 @@ import {
   ResolverFrameError
 } from '@mnmal-ai/substrate-types';
 import { ProposalError } from './errors.js';
-import { liveStatus } from './gate.js';
+import { isLiveProposal, liveStatus } from './gate.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { RegistryStore } from './registry-store.js';
-import { isLiveProposal, lockedInIdOrder, lockedRow } from './row-lock.js';
+import { lockedInIdOrder, lockedRow } from './row-lock.js';
 
 export const DEFAULT_PROPOSE_CAPABILITY = 'substrate.propose';
 /** Changes a type's indexes or natural order (`propose_index`); separate from proposing schema. */

@@ -22,8 +22,9 @@ import {
   type FieldSpecJson,
   parseFieldSpec
 } from './field-spec-json.js';
+import { isLiveProposal, LIVE } from './gate.js';
 import type { RegistryStore } from './registry-store.js';
-import { isLiveProposal, LIVE, lockedInIdOrder, lockedRow } from './row-lock.js';
+import { lockedInIdOrder, lockedRow } from './row-lock.js';
 
 /**
  * The crossRef target check for a proposal in `namespace`. The control plane

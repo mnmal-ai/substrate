@@ -1,8 +1,7 @@
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
 import { describe, expect, it } from 'vitest';
-import { BLOCKS_NAME, blocksName, Gate, LIVE_PROPOSAL } from '../src/gate.js';
+import { BLOCKS_NAME, Gate, isLiveProposal, LIVE_PROPOSAL } from '../src/gate.js';
 import { createNoopPubSub, createProposalsPlugin } from '../src/index.js';
-import { isLiveProposal } from '../src/row-lock.js';
 import { bootGated } from './_gate.js';
 
 describe('Gate', () => {
@@ -28,14 +27,7 @@ describe('Gate', () => {
     const gate = new Gate({ gatedNamespaces: ['*', 'app', 'ap'] }, () => false);
     expect(gate.unmatched(['app'])).toEqual(['ap']);
   });
-  it('blocksName is false for archived, rejected and withdrawn rows', () => {
-    expect(blocksName({ archived: false, status: 'awaiting' })).toBe(true);
-    expect(blocksName({ archived: false })).toBe(true); // a row from before the gate
-    expect(blocksName({ archived: true, status: 'applied' })).toBe(false);
-    expect(blocksName({ archived: false, status: 'rejected' })).toBe(false);
-    expect(blocksName({ archived: false, status: 'withdrawn' })).toBe(false);
-  });
-  it('BLOCKS_NAME selects exactly the rows blocksName holds a name for', async () => {
+  it('BLOCKS_NAME selects the rows that hold a name: not archived, and no status, awaiting or applied', async () => {
     const ds = new MemoryDataset({ namespace: 'app' });
     const statuses = [undefined, null, 'awaiting', 'applied', 'rejected', 'withdrawn'];
     const rows = [false, true].flatMap((archived) =>
@@ -47,9 +39,9 @@ describe('Gate', () => {
     );
     const { ids } = await ds.write('TypeProposal', rows);
     const read = await ds.read('TypeProposal', { where: BLOCKS_NAME, limit: 100 });
-    const want = ids.filter((_, i) => blocksName(rows[i] as Record<string, unknown>));
+    // Not archived, with no status (a row from before the gate), a null one, awaiting or applied.
+    const want = ids.slice(0, 4);
     expect(read.rows.map((r) => r.id).sort()).toEqual([...want].sort());
-    expect(want).toHaveLength(4);
   });
   it('LIVE_PROPOSAL selects exactly the rows isLiveProposal holds live', async () => {
     const ds = new MemoryDataset({ namespace: 'app' });

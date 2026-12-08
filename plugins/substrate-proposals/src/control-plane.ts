@@ -44,6 +44,7 @@ import {
 } from './capability.js';
 import { notifyAfterCommit } from './engine-write.js';
 import { ProposalError } from './errors.js';
+import { hasGatedRow } from './gate.js';
 import type { RegistryStore } from './registry-store.js';
 import { lockedInIdOrder, lockedRow } from './row-lock.js';
 
@@ -179,11 +180,7 @@ function holdGatedNames(registry: Registry): void {
       if (trusted || typeof ns !== 'string' || args.dataset === undefined) {
         return resolver(ctx, args);
       }
-      const gated = await args.dataset.read('NamespaceProposal', {
-        where: { AND: [{ ns: { eq: ns } }, { gated: { eq: true } }] },
-        limit: 1
-      });
-      if (gated.rows.length > 0) {
+      if (await hasGatedRow(args.dataset, ns)) {
         throw new ProposalError(
           'gated_direct_write',
           `${key}: namespace '${ns}' is gated, so no client write gives it another record`,

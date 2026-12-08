@@ -59,11 +59,11 @@ import {
 import type { PubSub } from './config.js';
 import { ensureStorageAfterCommit, notifyAfterCommit } from './engine-write.js';
 import { ProposalError, type ProposalErrorCode } from './errors.js';
-import { LIVE_PROPOSAL } from './gate.js';
+import { isLiveProposal, LIVE_PROPOSAL } from './gate.js';
 import { PROPOSAL_TYPE_NAMES } from './namespace.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { NamespaceBinding, RegistryStore } from './registry-store.js';
-import { isLiveProposal, lockedRow } from './row-lock.js';
+import { lockedRow } from './row-lock.js';
 
 const SYSTEM_NAMESPACE = '_system';
 const RECOMMENDATION_TYPE = 'IndexRecommendation';

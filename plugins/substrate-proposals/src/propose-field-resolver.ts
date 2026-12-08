@@ -51,7 +51,7 @@ import {
   parseFieldSpec,
   stringifyFieldDef
 } from './field-spec-json.js';
-import { BLOCKS_NAME } from './gate.js';
+import { LIVE_STATUS } from './gate.js';
 import { storedSpec } from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { Decision } from './propose-type-resolver.js';
@@ -286,7 +286,7 @@ async function proposeFieldLocked(
           { fieldName: { eq: fieldName } },
           { archived: { eq: false } },
           { applied: { eq: true } },
-          { OR: [{ status: { eq: null } }, { status: { eq: 'applied' } }] }
+          LIVE_STATUS
         ]
       },
       limit: 1
@@ -316,7 +316,7 @@ async function proposeFieldLocked(
       AND: [
         { targetType: { eq: targetType } },
         { fieldName: { eq: fieldName } },
-        BLOCKS_NAME,
+        { archived: { eq: false } },
         { status: { eq: 'awaiting' } }
       ]
     },
