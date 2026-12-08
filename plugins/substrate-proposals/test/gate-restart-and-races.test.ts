@@ -45,6 +45,8 @@ const NARROW = { kind: 'scalar', type: 'string', enum: ['open', 'done'] };
 const APPROVE_CAPS = ['read', 'mutate', 'substrate.approve'];
 const OWNER2 = as('owner2', APPROVE_CAPS);
 const LABS = ['lab1', 'lab2', 'lab3', 'lab4'];
+/** Statuses that keep a row from being live even when it is marked applied. */
+const NOT_LIVE = ['awaiting', 'rejected', 'withdrawn'] as const;
 const TYPE_CHANNEL = '_substrate_proposals_app';
 const ID = { id: true };
 /** The status and decision of a TypeProposal, FieldProposal or NamespaceProposal. */
@@ -173,6 +175,23 @@ function nsRow(ns: string, over: Record<string, unknown> = {}): Record<string, u
   return row;
 }
 
+/**
+ * Marked applied, each with a status that is not live: rows only a write past
+ * the gate could leave, which replay must skip. Types `Held<i>`, fields
+ * `held<i>` on `targetType`, and namespaces `<prefix><i>`.
+ */
+const heldTypes = () =>
+  NOT_LIVE.map((status, i) =>
+    applied({ typeName: `Held${i}`, fieldsJson: JSON.stringify({ t: STRING }), status })
+  );
+const heldFields = (targetType: string) =>
+  NOT_LIVE.map((status, i) =>
+    applied({ targetType, fieldName: `held${i}`, fieldSpecJson: JSON.stringify(STRING), status })
+  );
+const heldSpaces = (prefix: string) =>
+  NOT_LIVE.map((status, i) => nsRow(`${prefix}${i}`, { status }));
+const HELD = NOT_LIVE.map((_s, i) => `held${i}`);
+
 /** A stored coined word `name` on `<ns>/Task`, coined by PROPOSER. */
 function wordRow(ns: string, name: string, over: Record<string, unknown> = {}) {
   return {
@@ -242,7 +261,7 @@ function heardOn(pubsub: PubSub, channel: string): string[] {
 
 describe('across a restart', () => {
   it('after a restart: awaiting still awaits, approved is replayed, rejected and withdrawn are not', async () => {
-    const { engine, reboot } = await bootGated(GATED);
+    const { engine, app, reboot } = await bootGated(GATED);
     const a = await proposeType(engine, 'app', 'A');
     const b = await proposeType(engine, 'app', 'B');
     const c = await proposeType(engine, 'app', 'C');
@@ -250,11 +269,14 @@ describe('across a restart', () => {
     await decided(engine, 'app', 'approve', APPROVER, { id: b.id, reason: 'fine' });
     await decided(engine, 'app', 'reject', OWNER2, { id: c.id, reason: 'no' });
     await decided(engine, 'app', 'withdraw', PROPOSER, { id: d.id });
+    await app.write('TypeProposal', heldTypes());
     const before = await decisions(engine, 'app/TypeProposal');
 
     const e2 = await reboot();
     expect(Object.keys(e2.schemaFor('app').types)).toEqual(expect.arrayContaining(['B']));
-    for (const t of ['A', 'C', 'D']) expect(e2.schemaFor('app').types[t]).toBeUndefined();
+    for (const t of ['A', 'C', 'D', 'Held0', 'Held1', 'Held2']) {
+      expect(e2.schemaFor('app').types[t]).toBeUndefined();
+    }
     // Every decision made before the restart is still attributed after it.
     expect(await decisions(e2, 'app/TypeProposal')).toEqual(before);
     expect(before[String(a.id)]?.status).toBe('awaiting');
@@ -304,13 +326,14 @@ describe('across a restart', () => {
     await decided(engine, 'app', 'reject', APPROVER, { id: rejected?.id, reason: 'no' });
     await decided(engine, 'app', 'withdraw', PROPOSER, { id: withdrawn?.id });
     expect(await statuses(app)).toEqual(['done', 'open', 'open']);
+    await app.write('FieldProposal', heldFields('Task'));
     const before = await decisions(engine, 'app/FieldProposal');
 
     const e2 = await reboot();
     const fields = fieldsOf(e2, 'app', 'Task');
     expect(fields?.note).toBeDefined();
     expect(fields?.status).toMatchObject({ enum: ['open', 'done'] });
-    for (const f of ['waits', 'nope', 'gone']) expect(fields?.[f]).toBeUndefined();
+    for (const f of ['waits', 'nope', 'gone', ...HELD]) expect(fields?.[f]).toBeUndefined();
     expect(await statuses(app)).toEqual(['done', 'open', 'open']);
     expect(await decisions(e2, 'app/FieldProposal')).toEqual(before);
     expect(before[String(narrow.id)]).toMatchObject({
@@ -327,7 +350,7 @@ describe('across a restart', () => {
   });
 
   it('namespace proposals in every status: only the approved one is installed after a restart', async () => {
-    const { engine, reboot } = await bootGated(NEW, memory(...LABS));
+    const { engine, control, reboot } = await bootGated(NEW, memory(...LABS, ...HELD));
     const [waits, ok, nope, gone] = [
       await proposeNs(engine, 'lab1'),
       await proposeNs(engine, 'lab2'),
@@ -337,11 +360,13 @@ describe('across a restart', () => {
     await decided(engine, CP, 'approve', APPROVER, { id: ok.id, reason: 'fine' });
     await decided(engine, CP, 'reject', APPROVER, { id: nope.id, reason: 'no' });
     await decided(engine, CP, 'withdraw', PROPOSER, { id: gone.id });
+    await control.write('NamespaceProposal', heldSpaces('held'));
     const before = await decisions(engine, `${CP}/NamespaceProposal`);
 
     // With the switch off: lab2 was born gated, and no switch makes an awaiting row live.
     const e2 = await reboot({});
     expect(LABS.map((ns) => e2.namespaceState(ns))).toEqual(['absent', 'live', 'absent', 'absent']);
+    for (const ns of HELD) expect(e2.namespaceState(ns)).toBe('absent');
     expect(await decisions(e2, `${CP}/NamespaceProposal`)).toEqual(before);
     expect(before[String(ok.id)]).toMatchObject({
       status: 'applied',
@@ -650,6 +675,7 @@ describe('peers', () => {
 const POSTGRES_URL = process.env.POSTGRES_URL;
 const PG = 'kgaterace';
 const PG_LABS = ['kgrlab1', 'kgrlab2', 'kgrlab3', 'kgrlab4'];
+const PG_HELD = NOT_LIVE.map((_s, i) => `kgrheld${i}`);
 const PG_GATE = { gatedNamespaces: [PG], gateNewNamespaces: true };
 /** Trials per race; each boots two engines. */
 const TRIALS = 5;
@@ -680,9 +706,9 @@ describe.skipIf(!POSTGRES_URL)('the gate on Postgres', () => {
   /** Deletes this suite's rows: its namespaces', and its control-plane records. */
   async function clean(): Promise<void> {
     await storageSettled();
-    await deleteNamespaces(sql, PG, ...PG_LABS);
+    await deleteNamespaces(sql, PG, ...PG_LABS, ...PG_HELD);
     for (const [type, where] of [
-      ['NamespaceProposal', { ns: { in: PG_LABS } }],
+      ['NamespaceProposal', { ns: { in: [...PG_LABS, ...PG_HELD] } }],
       ['ActionProposal', { targetNamespace: { eq: PG } }]
     ] as const) {
       const { rows } = await ds(CP).read(type, { where, includeDeleted: true, limit: 10000 });
@@ -702,7 +728,7 @@ describe.skipIf(!POSTGRES_URL)('the gate on Postgres', () => {
     sql = postgres(POSTGRES_URL as string, { onnotice: () => {}, max: 10 });
     edges = new PgEdgesStore({ sql });
     datasets = new MemoryDatasetRegistry();
-    for (const n of [PG, CP, ...PG_LABS]) {
+    for (const n of [PG, CP, ...PG_LABS, ...PG_HELD]) {
       datasets.set(n, new PgDataset({ namespace: n, sql, edgesStore: edges }));
     }
   });
@@ -850,7 +876,7 @@ describe.skipIf(!POSTGRES_URL)('the gate on Postgres', () => {
     }
   );
 
-  it('after a restart only approved types and namespaces are live, and every decision is still attributed', async () => {
+  it('after a restart only approved types, fields and namespaces are live, and every decision is still attributed', async () => {
     const engine = await pgBoot();
     const types = [];
     for (const t of ['A', 'B', 'C', 'D']) types.push(await proposeType(engine, PG, t));
@@ -865,33 +891,42 @@ describe.skipIf(!POSTGRES_URL)('the gate on Postgres', () => {
       await decided(engine, home, 'withdraw', PROPOSER, { id: gone?.id });
       expect((await stored(home, kind, waits?.id))?.status).toBe('awaiting');
     }
+    await ds(PG).write('TypeProposal', heldTypes());
+    await ds(PG).write('FieldProposal', heldFields('B'));
+    await ds(CP).write('NamespaceProposal', heldSpaces('kgrheld'));
     const read = async (e: Engine) => ({
       types: await decisions(e, `${PG}/TypeProposal`),
-      spaces: await decisions(e, `${CP}/NamespaceProposal`, { ns: { in: PG_LABS } })
+      fields: await decisions(e, `${PG}/FieldProposal`),
+      spaces: await decisions(e, `${CP}/NamespaceProposal`, {
+        ns: { in: [...PG_LABS, ...PG_HELD] }
+      })
     });
     const before = await read(engine);
     expect(
-      Object.values(before.types)
-        .map((r) => [r.status, r.decidedBy ?? null])
-        .sort()
+      types.map((t) => [
+        before.types[String(t.id)]?.status,
+        before.types[String(t.id)]?.decidedBy ?? null
+      ])
     ).toEqual([
-      ['applied', 'owner'],
       ['awaiting', null],
+      ['applied', 'owner'],
       ['rejected', 'owner2'],
       ['withdrawn', null]
     ]);
     await storageSettled();
 
     const e2 = await pgBoot({ gatedNamespaces: [PG] });
-    expect(['A', 'B', 'C', 'D'].map((t) => e2.schemaFor(PG).types[t] !== undefined)).toEqual([
-      false,
-      true,
-      false,
-      false
-    ]);
-    expect(PG_LABS.map((ns) => e2.namespaceState(ns))).toEqual([
+    const live = ['A', 'B', 'C', 'D', 'Held0', 'Held1', 'Held2'].map(
+      (t) => e2.schemaFor(PG).types[t] !== undefined
+    );
+    expect(live).toEqual([false, true, false, false, false, false, false]);
+    for (const f of HELD) expect(fieldsOf(e2, PG, 'B')?.[f]).toBeUndefined();
+    expect([...PG_LABS, ...PG_HELD].map((ns) => e2.namespaceState(ns))).toEqual([
       'absent',
       'live',
+      'absent',
+      'absent',
+      'absent',
       'absent',
       'absent'
     ]);
