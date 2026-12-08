@@ -2,9 +2,11 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
-## Unreleased
+## 1.1.0 (2026-12-08)
 
 An opt-in approval gate for schema proposals. With it off, which is the default, proposals apply at once as before. Every instance that shares a store must use the same gate settings.
+
+Also two security fixes, and tighter checks on names and text that a deployment with the gate off will see too: some field names, look-alike names and proposal text that 1.0.0 accepted are now refused. They are marked **Security** and **API-visible** under Fixed. A store written by 1.0.0 boots unchanged.
 
 ### Added
 
