@@ -41,6 +41,7 @@ import type { PubSub } from './config.js';
 import { CONTROL_NAMESPACE } from './control-plane.js';
 import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
+import { looksLike } from './field-spec-json.js';
 import { PROPOSAL_TYPE_NAMES } from './namespace.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { RegistryStore } from './registry-store.js';
@@ -289,8 +290,9 @@ export function makeProposeActionResolver(
         'propose_action runs once the plugin has started'
       );
     }
+    const engine = binding.engine;
     // Refused before the lock and any row write.
-    const decl = checkWord(deps.registryStore, binding.engine, namespace, type, name, input.decl);
+    const decl = checkWord(deps.registryStore, engine, namespace, type, name, input.decl);
     const qualified = `${namespace}/${type}`;
     const taken = (why: string) =>
       new ProposalError('action_taken', `${qualified}.${name} ${why}`, { type: qualified, name });
@@ -332,6 +334,17 @@ export function makeProposeActionResolver(
         const lapsed = own !== undefined && isLapsed(own, now);
         // An identical redefinition keeps the record, and its count, as it is.
         if (own !== undefined && mine && !lapsed && own.declJson === declJson) return own;
+        // A word new to this proposer may not read as an action the type already has.
+        if (!mine) {
+          const actions = coinableType(deps.registryStore, engine, namespace, type).actions;
+          const like = [...RESERVED, ...Object.keys(actions ?? {})].find((w) => looksLike(w, name));
+          if (like !== undefined) {
+            throw invalid(
+              `'${name}' looks like the action '${like}': they differ only by case or in I, l, 1, O or 0`,
+              'name'
+            );
+          }
+        }
         // shortcut: the cap is read from this instance's layer, so concurrent defines of
         // different names may pass it together; lock per proposer if that matters.
         if (

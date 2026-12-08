@@ -83,6 +83,88 @@ export function assertProposableName(param: string, value: unknown): asserts val
   }
 }
 
+/** Control characters, format characters (bidi controls, zero-width and other invisible marks) and line separators. */
+const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+/** As `HIDDEN`, less the line break and the tab that free text may hold. */
+const HIDDEN_IN_PROSE = /(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
+/** The longest reason a proposal or a decision on one may give. */
+export const MAX_REASON_LENGTH = 2000;
+/** The longest enum value, alias or value-map entry a proposal may introduce. */
+export const MAX_ENUM_VALUE_LENGTH = 200;
+
+/**
+ * Refuse free text an approver could not read as written: too long, or holding
+ * characters that hide, reorder or overwrite the text around them. The resolvers
+ * call it, not apply: a stored proposal still replays.
+ *
+ * @throws ProposalError `invalid_params` naming `param`
+ */
+export function assertReasonText(param: string, text: string): void {
+  const problem =
+    text.length > MAX_REASON_LENGTH
+      ? `must be at most ${MAX_REASON_LENGTH} characters`
+      : HIDDEN_IN_PROSE.test(text)
+        ? 'must not contain control characters other than line breaks and tabs, bidi controls or zero-width characters'
+        : undefined;
+  if (problem !== undefined) {
+    throw new ProposalError('invalid_params', `'${param}' ${problem}`, { param });
+  }
+}
+
+/** Why `value` cannot be an enum value, an alias or a value-map entry, or undefined when it can. */
+export function enumValueProblem(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value === '') return 'must be a non-empty string';
+  if (value.length > MAX_ENUM_VALUE_LENGTH) {
+    return `must be at most ${MAX_ENUM_VALUE_LENGTH} characters`;
+  }
+  if (HIDDEN.test(value)) {
+    return 'must not contain control characters, bidi controls or zero-width characters';
+  }
+  return undefined;
+}
+
+/**
+ * Refuse an enum value or alias, at any depth in `spec`, that `enumValueProblem`
+ * names. The resolvers call it, not apply: a stored proposal still replays.
+ *
+ * @throws ProposalError `invalid_field_spec` naming the field and the value
+ */
+export function assertEnumValues(fieldName: string, spec: FieldSpecJson): void {
+  if (spec.kind === 'list') {
+    assertEnumValues(fieldName, spec.of);
+    return;
+  }
+  if (spec.kind === 'struct') {
+    for (const inner of Object.values(spec.fields)) assertEnumValues(fieldName, inner);
+    return;
+  }
+  if (spec.kind !== 'scalar' || spec.enum === undefined) return;
+  const refuse = (why: string): never => {
+    throw new ProposalError('invalid_field_spec', `Field '${fieldName}': ${why}`, { fieldName });
+  };
+  if (!Array.isArray(spec.enum)) refuse('enum must be an array of strings');
+  const aliases: unknown = spec.aliases;
+  const aliasKeys = typeof aliases === 'object' && aliases !== null ? Object.keys(aliases) : [];
+  for (const value of [...spec.enum, ...aliasKeys] as unknown[]) {
+    const problem = enumValueProblem(value);
+    if (problem !== undefined) refuse(`enum value ${JSON.stringify(value)} ${problem}`);
+  }
+}
+
+/**
+ * A name as a reader could mistake it: `I`, `l` and `1` become one character,
+ * `O` and `0` another, and the rest is lower-cased.
+ */
+export function nameSkeleton(name: string): string {
+  return name.replace(/[Il1]/g, 'l').replace(/[O0]/g, 'o').toLowerCase();
+}
+
+/** Whether `a` and `b` are different names that read as one: equal but for case, or by skeleton. */
+export function looksLike(a: string, b: string): boolean {
+  return a !== b && (a.toLowerCase() === b.toLowerCase() || nameSkeleton(a) === nameSkeleton(b));
+}
+
 /** Why a proposed crossRef may not target `ref`, or null when it may. */
 export type CrossRefTargetCheck = (ref: CrossRefSpec) => string | null;
 
@@ -275,12 +357,13 @@ export const MAX_FIELD_NAME = 60;
 const HASHED_COLUMN_FORM = /^[a-z0-9_]*_[0-9a-f]{8}$/;
 
 /**
- * Refuse a new field whose stored column could be another field's. Storage
- * folds a name to lower case and, when that changed it or it is too long,
- * appends eight hex characters of a hash. So a name is refused when it is too
- * long, already has that hashed form, or differs from one of `siblings` (the
- * type's other field names) only by case. The resolvers call it, not apply: a
- * stored proposal still replays.
+ * Refuse a new field whose stored column could be another field's, or whose
+ * name reads as another field's. Storage folds a name to lower case and, when
+ * that changed it or it is too long, appends eight hex characters of a hash.
+ * So a name is refused when it is too long, already has that hashed form, or
+ * differs from one of `siblings` (the type's other field names) only by case
+ * or only in characters `nameSkeleton` folds. The resolvers call it, not
+ * apply: a stored proposal still replays.
  *
  * @throws ProposalError `invalid_params` naming `fieldName`
  */
@@ -299,6 +382,9 @@ export function assertStorableFieldName(fieldName: string, siblings: Iterable<st
   for (const sibling of siblings) {
     if (sibling !== fieldName && sibling.toLowerCase() === folded) {
       refuse(`differs from the field '${sibling}' only by case`);
+    }
+    if (looksLike(sibling, fieldName)) {
+      refuse(`looks like the field '${sibling}': they differ only in I, l, 1, O or 0`);
     }
   }
 }

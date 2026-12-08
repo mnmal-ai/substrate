@@ -31,6 +31,7 @@ import { ACTIONS_CHANNEL, isPrivate, type ProposalActionLayer } from './action-l
 import { makeProposePolicy } from './capability.js';
 import { notifyAfterCommit, writeInTx } from './engine-write.js';
 import { ProposalError } from './errors.js';
+import { assertReasonText } from './field-spec-json.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import { checkStoredWord } from './propose-action-resolver.js';
 import {
@@ -200,6 +201,7 @@ function reasonOf(args: ResolverArgs): string | undefined {
   if (reason !== undefined && reason !== null && typeof reason !== 'string') {
     throw new ProposalError('invalid_params', "'reason' must be a string", { param: 'reason' });
   }
+  if (typeof reason === 'string') assertReasonText('reason', reason);
   return reason ?? undefined;
 }
 

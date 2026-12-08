@@ -59,6 +59,7 @@ import {
 import type { PubSub } from './config.js';
 import { ensureStorageAfterCommit, notifyAfterCommit } from './engine-write.js';
 import { ProposalError, type ProposalErrorCode } from './errors.js';
+import { assertReasonText } from './field-spec-json.js';
 import { isLiveProposal, LIVE_PROPOSAL } from './gate.js';
 import { PROPOSAL_TYPE_NAMES } from './namespace.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
@@ -116,6 +117,7 @@ function parseInput(params: Record<string, unknown>): ProposeIndexInput {
       throw invalid(key, `'${key}' must be a${key === 'reason' ? '' : ' non-empty'} string`);
     }
   }
+  if (typeof params.reason === 'string') assertReasonText('reason', params.reason);
   if (!(ACTIONS as readonly unknown[]).includes(params.action)) {
     throw invalid('action', `'action' must be one of ${ACTIONS.join(', ')}`);
   }

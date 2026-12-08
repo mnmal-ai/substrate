@@ -6,6 +6,28 @@
 
 import type { ValueMap } from '@mnmal-ai/substrate-compose';
 import { ProposalError } from './errors.js';
+import { enumValueProblem } from './field-spec-json.js';
+
+/**
+ * Refuse a value map whose key or target `enumValueProblem` names. Anything
+ * but an object of entries is left for `assertValueMapShape`. The propose
+ * resolver calls it, not the rewrite: a stored map still replays.
+ * @throws ProposalError 'invalid_params' naming the first offending key
+ */
+export function assertValueMapText(map: unknown): void {
+  if (typeof map !== 'object' || map === null || Array.isArray(map)) return;
+  for (const [key, target] of Object.entries(map)) {
+    const problem =
+      enumValueProblem(key) ?? (typeof target === 'string' ? enumValueProblem(target) : undefined);
+    if (problem !== undefined) {
+      throw new ProposalError(
+        'invalid_params',
+        `valueMap entry ${JSON.stringify(key)}: its key and target each ${problem}`,
+        { param: 'valueMap', key }
+      );
+    }
+  }
+}
 
 /**
  * What a value map can be checked for without reading stored rows: it maps

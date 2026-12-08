@@ -55,9 +55,12 @@ import {
 } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import {
+  assertEnumValues,
   assertNotEngineInjected,
+  assertReasonText,
   assertStorableFieldName,
-  type FieldSpecJson
+  type FieldSpecJson,
+  looksLike
 } from './field-spec-json.js';
 import { BLOCKS_NAME, HOLDS_NAME_STATUS } from './gate.js';
 import { storedType } from './multi-instance.js';
@@ -96,6 +99,7 @@ function parseInput(params: Record<string, unknown>): ProposeTypeInput {
       param: 'proposedReason'
     });
   }
+  if (proposedReason !== undefined) assertReasonText('proposedReason', proposedReason);
   const { expectedSize } = params;
   if (expectedSize !== undefined && expectedSize !== 'small' && expectedSize !== 'large') {
     throw new ProposalError('invalid_params', "'expectedSize' must be 'small' or 'large'", {
@@ -133,9 +137,10 @@ export function makeProposeTypeResolver(
         (ns) => canReadNamespace(ctx.identity, ns)
       )
     );
-    for (const name of Object.keys(input.fields)) {
+    for (const [name, spec] of Object.entries(input.fields)) {
       assertNotEngineInjected(name);
       assertStorableFieldName(name, Object.keys(input.fields));
+      assertEnumValues(name, spec);
     }
     if (input.actions !== undefined) {
       const engine = deps.registryStore.getBinding(deps.namespace).engine;
@@ -313,10 +318,11 @@ async function proposeTypeLocked(
 }
 
 /**
- * Refuses a name the live registry already holds, or one whose proposal would
- * register an operation key the registry already holds.
+ * Refuses a name the live registry already holds, one that reads as another
+ * type's, or one whose proposal would register an operation key the registry
+ * already holds.
  *
- * @throws ProposalError `type_already_exists`
+ * @throws ProposalError `type_already_exists`, or `invalid_params` for a look-alike
  */
 function assertNameFree(
   deps: ProposeTypeResolverDeps,
@@ -329,6 +335,15 @@ function assertNameFree(
       'type_already_exists',
       `Type '${typeName}' is already registered in namespace '${deps.namespace}'`
     );
+  }
+  for (const [name, entry] of liveRegistry.all()) {
+    if (entry.kind === 'type' && looksLike(name, typeName)) {
+      throw new ProposalError(
+        'invalid_params',
+        `type name '${typeName}' looks like the type '${name}': they differ only by case or in I, l, 1, O or 0`,
+        { param: 'typeName', typeName }
+      );
+    }
   }
   const takenKey = typeProposalRegistryKeys({
     typeName,

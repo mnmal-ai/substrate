@@ -280,13 +280,20 @@ export function buildOnboardBody(
         'or a crossRef target was refused: no such type, a namespace other than the one you propose ' +
         'into that you cannot read (the same answer whether or not the type exists), a type with no ' +
         'storage, the control plane, or restrict on a type this plugin does not own. ' +
-        'Check kind, nesting, type spellings, onDelete and crossRef targets.',
+        'Or an enum value or alias is not a non-empty string of at most 200 characters, or ' +
+        'holds a control, bidi or zero-width character. ' +
+        'Check kind, nesting, type spellings, onDelete, crossRef targets and enum values.',
       invalid_params:
         'A required param is missing or malformed: typeName / targetType / fieldName must match ' +
         '[A-Za-z_][A-Za-z0-9_]*, fields must be a non-empty object, proposedReason a string. ' +
         'A new field name is at most 60 characters, may not be lower case ending in an ' +
         'underscore and eight hex characters, and may not differ from another field of the ' +
-        'type only by case.',
+        'type only by case. A new type name, field name or coined word may not read as an ' +
+        'existing one: differing only by case, or only in I, l, 1, O or 0. The message names ' +
+        'the existing name; pick a distinct one. proposedReason and a decision reason are at ' +
+        'most 2000 characters, with no control characters other than line breaks and tabs and ' +
+        'no bidi or zero-width characters. A valueMap key or target is a non-empty string of ' +
+        'at most 200 characters with none of those characters.',
       proposal_changed:
         "propose_index found the type's proposal changed while it ran: an add or orderedBy, or a " +
         'remove that retracts a declaration from a proposed type. Nothing was stored; retry.'

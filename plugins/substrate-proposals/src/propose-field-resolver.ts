@@ -46,7 +46,9 @@ import {
 } from './engine-write.js';
 import { ProposalError } from './errors.js';
 import {
+  assertEnumValues,
   assertNotEngineInjected,
+  assertReasonText,
   assertStorableFieldName,
   type FieldSpecJson,
   parseFieldSpec,
@@ -57,7 +59,7 @@ import { storedSpec } from './multi-instance.js';
 import { proposalLockKey, withProposalLock } from './proposal-lock.js';
 import type { Decision } from './propose-type-resolver.js';
 import type { RegistryStore } from './registry-store.js';
-import { assertValueMapShape } from './value-map-shape.js';
+import { assertValueMapShape, assertValueMapText } from './value-map-shape.js';
 
 export interface ProposeFieldResolverDeps {
   namespace: string;
@@ -122,6 +124,11 @@ export function makeProposeFieldResolver(
         param: 'proposedReason'
       });
     }
+    if (input.proposedReason !== undefined) {
+      assertReasonText('proposedReason', input.proposedReason);
+    }
+    assertEnumValues(input.fieldName, input.fieldSpec);
+    assertValueMapText(input.valueMap);
     // The caller's transaction, so the lock, reads and writes share its one
     // connection.
     const dataset = args.dataset ?? deps.dataset;
