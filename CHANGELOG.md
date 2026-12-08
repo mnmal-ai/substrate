@@ -2,6 +2,13 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Fixed
+
+- **A type whose fields map to one Postgres column is refused when its storage is set up,** with `ColumnNameClashError` naming both fields and the column. A field name that is not lower-case `[a-z0-9_]` gets a hashed column name, and a second field can spell that hashed name literally; the two then shared a column. Proposals have refused such names since 1.1.0; this covers types defined in code. A new field is also refused when a field already recorded for the type, declared or not, holds its column. A store that already records a clashing pair boots as before.
+- **`migrate-store` writes names with a backslash as `E'...'` literals,** so the SQL it builds reads the same with `standard_conforming_strings = off`.
+
 ## 1.1.1 (2026-12-08)
 
 ### Changed

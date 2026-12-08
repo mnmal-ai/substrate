@@ -469,6 +469,45 @@ export class FieldKindChangedError extends Error {
   }
 }
 
+/** Two fields of one type map to the same column, so one would read and write the other's values. */
+export class ColumnNameClashError extends Error {
+  override readonly name = 'ColumnNameClashError';
+
+  constructor(
+    readonly namespace: string,
+    readonly type: string,
+    readonly field: string,
+    readonly other: string,
+    readonly column: string
+  ) {
+    super(
+      `${namespace}/${type}: fields '${other}' and '${field}' both map to column '${column}'. ` +
+        'Rename one of them.'
+    );
+  }
+}
+
+/**
+ * Throws when two of `fields` map to one column, or one maps to a column that
+ * `held` records for a different field. `held` is column name to field name.
+ */
+export function assertDistinctColumns(
+  namespace: string,
+  type: string,
+  fields: Iterable<string>,
+  held: ReadonlyMap<string, string> = new Map()
+): void {
+  const owner = new Map(held);
+  for (const field of fields) {
+    const column = columnName(field);
+    const other = owner.get(column);
+    if (other !== undefined && other !== field) {
+      throw new ColumnNameClashError(namespace, type, field, other, column);
+    }
+    owner.set(column, field);
+  }
+}
+
 export interface TypeTableChange {
   created: boolean;
   /** Fields that got a column: `column` in a CREATE, `promoting` when added to an existing table. */
@@ -533,6 +572,7 @@ async function ensureIn(tx: TransactionSql, args: EnsureTypeTableArgs): Promise<
   const [existing] = await tx<Array<{ table_name: string }>>`
     SELECT table_name FROM substrate_type_tables WHERE namespace = ${namespace} AND type = ${type}`;
   if (existing === undefined) {
+    assertDistinctColumns(namespace, type, declared.keys());
     const table = await freeTableName(tx, namespace, type);
     await tx.unsafe(createTableSql(table, declared, args.enforceUuidCheck));
     await tx`INSERT INTO substrate_type_tables (namespace, type, table_name)
@@ -542,6 +582,14 @@ async function ensureIn(tx: TransactionSql, args: EnsureTypeTableArgs): Promise<
   } else if (args.createOnly !== true) {
     const table = ident(existing.table_name);
     const catalog = new Map((await catalogOf(tx, namespace, type)).map((r) => [r.field, r]));
+    // Only fields not yet recorded are checked, so a store that already
+    // holds a clashing pair still boots.
+    assertDistinctColumns(
+      namespace,
+      type,
+      [...declared.keys()].filter((field) => !catalog.has(field)),
+      new Map([...catalog.values()].map((r) => [r.column_name, r.field]))
+    );
     // A column added to an existing table starts `promoting`, empty or not: a
     // writer whose cached table predates it puts the field's value in `extra`,
     // which `extraWins` keeps readable until the sweep moves it (Task 13). Only

@@ -33,6 +33,7 @@ import {
   parseSourceBody,
   type SourceRow,
   seqName,
+  sqlStringLiteral,
   type TypeTable,
   UUID_CHECK_MIGRATION
 } from '@mnmal-ai/substrate-dataset-pg';
@@ -228,11 +229,10 @@ async function typeTablesOf(
 async function targetRowsSql(tsql: Sql): Promise<string | null> {
   const tables = await typeTablesOf(tsql);
   if (tables.length === 0) return null;
-  const lit = (s: string) => `'${s.replace(/'/g, "''")}'`;
   return tables
     .map(
       (t) =>
-        `SELECT ${lit(t.namespace)}::text AS namespace, ${lit(t.type)}::text AS type, x.id, md5(jsonb_strip_nulls(to_jsonb(x))::text) AS h FROM ${t.rel} x`
+        `SELECT ${sqlStringLiteral(t.namespace)}::text AS namespace, ${sqlStringLiteral(t.type)}::text AS type, x.id, md5(jsonb_strip_nulls(to_jsonb(x))::text) AS h FROM ${t.rel} x`
     )
     .join(' UNION ALL ');
 }

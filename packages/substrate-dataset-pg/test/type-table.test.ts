@@ -11,6 +11,8 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vites
 import { detectLayout, runMigrations, UUID_CHECK_MIGRATION, UUID_REGEX } from '../src/index.js';
 import { columnName, MAX_IDENTIFIER, typeTableName } from '../src/layout.js';
 import {
+  assertDistinctColumns,
+  ColumnNameClashError,
   columnKindOf,
   ensureTypeTable,
   FieldKindChangedError,
@@ -55,6 +57,32 @@ describe('columnKindOf', () => {
       readonlyNumber: undefined,
       shortId: undefined
     });
+  });
+});
+
+/** A field name that folds to the same column as `field`, whose own name is hashed. */
+const columnTwin = (field: string): string => columnName(field).slice('f_'.length);
+
+describe('assertDistinctColumns', () => {
+  it('accepts fields whose columns differ', () => {
+    expect(() => assertDistinctColumns('ns', 'T', ['title', 'Title', 'body'])).not.toThrow();
+  });
+
+  it('refuses two fields that fold to one column, naming both', () => {
+    const twin = columnTwin('Title');
+    expect(columnName(twin)).toBe(columnName('Title'));
+    expect(() => assertDistinctColumns('ns', 'T', ['Title', twin])).toThrow(ColumnNameClashError);
+    expect(() => assertDistinctColumns('ns', 'T', ['Title', twin])).toThrow(
+      `ns/T: fields 'Title' and '${twin}' both map to column '${columnName('Title')}'`
+    );
+  });
+
+  it('refuses a field whose column another recorded field holds, and accepts its own', () => {
+    const held = new Map([[columnName('Title'), 'Title']]);
+    expect(() => assertDistinctColumns('ns', 'T', ['Title'], held)).not.toThrow();
+    expect(() => assertDistinctColumns('ns', 'T', [columnTwin('Title')], held)).toThrow(
+      ColumnNameClashError
+    );
   });
 });
 
@@ -433,6 +461,25 @@ describe.skipIf(!POSTGRES_URL)('tables layout', () => {
       pending: [],
       orphaned: []
     });
+  });
+
+  it('two fields that fold to one column are refused before anything is created', async () => {
+    const type = freshType();
+    const fields = { Title: field.string(), [columnTwin('Title')]: field.string() };
+    await expect(ensure(type, fields)).rejects.toBeInstanceOf(ColumnNameClashError);
+    expect(await loadTypeTable(sql, NS, type)).toBeUndefined();
+  });
+
+  it('a new field is refused when a recorded field holds its column, the table left as it was', async () => {
+    const type = freshType();
+    await ensure(type, { Title: field.string() });
+    const fields = { Title: field.string(), [columnTwin('Title')]: field.string() };
+    await expect(ensure(type, fields)).rejects.toBeInstanceOf(ColumnNameClashError);
+    // Dropping the first field orphans its row, and the column stays held.
+    await expect(ensure(type, { [columnTwin('Title')]: field.string() })).rejects.toBeInstanceOf(
+      ColumnNameClashError
+    );
+    expect((await loadTypeTable(sql, NS, type))?.column('Title')).toBeDefined();
   });
 
   it('createOnly creates a missing table, and changes nothing on an existing one', async () => {

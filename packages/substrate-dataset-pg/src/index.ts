@@ -63,6 +63,7 @@ export {
   type PgIdempotencyStoreOptions
 } from './pg-idempotency-store.js';
 export { PgShortIdStore, seqName } from './pg-short-id-store.js';
+export { sqlStringLiteral } from './pg-sql/primitives.js';
 export {
   type PromotePendingFieldsOptions,
   promotePendingFields
@@ -73,7 +74,9 @@ export {
 } from './server-version.js';
 export { type PgHandle, txScopeIdFor } from './tx-scope.js';
 export {
+  assertDistinctColumns,
   type ColumnKind,
+  ColumnNameClashError,
   columnKindOf,
   ensureTypeTable,
   FieldKindChangedError,
