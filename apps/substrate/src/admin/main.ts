@@ -7,7 +7,7 @@
  */
 
 import pkg from '../../package.json' with { type: 'json' };
-import { oneLine } from '../terminal-text.js';
+import { oneLine, sanitised } from '../terminal-text.js';
 import { ARGV_SPEC, validateArgv } from './argv.js';
 import { formatBootstrapOutput, parseBootstrapArgs, runBootstrap } from './commands/bootstrap.js';
 import { doctorCommand, formatDoctorReport } from './commands/doctor.js';
@@ -260,7 +260,7 @@ export async function main(
   } catch (err) {
     const exitCode =
       err instanceof BootstrapError || err instanceof AdminCliError ? err.exitCode : 1;
-    errOut(`${err instanceof Error ? err.message : String(err)}\n`);
+    sanitised(errOut)(`${err instanceof Error ? err.message : String(err)}\n`);
     return exitCode;
   }
 }

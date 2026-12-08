@@ -1,3 +1,4 @@
+import { sanitised } from '../terminal-text.js';
 import { openPgDataset } from './dataset.js';
 import type { AdminCliEnv } from './env.js';
 import { main } from './main.js';
@@ -10,8 +11,8 @@ export function runAdminCli(): void {
   void main(
     process.argv.slice(2),
     process.env as AdminCliEnv,
-    (s) => process.stdout.write(s),
-    (s) => process.stderr.write(s),
+    sanitised((s) => process.stdout.write(s)),
+    sanitised((s) => process.stderr.write(s)),
     openPgDataset,
     interactive
       ? {

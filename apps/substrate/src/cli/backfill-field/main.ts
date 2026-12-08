@@ -21,6 +21,7 @@ import {
   tokenAudience
 } from '@mnmal-ai/substrate-client';
 import { trimTrailingSlashes } from '@mnmal-ai/substrate-types';
+import { jsonForTerminal, sanitised } from '../../terminal-text.js';
 
 export interface BackfillFieldOptions {
   baseUrl?: string;
@@ -45,7 +46,7 @@ export async function runBackfillField(
   argv: string[],
   options: BackfillFieldOptions = {}
 ): Promise<number> {
-  const write = options.write ?? ((text: string) => process.stdout.write(text));
+  const write = sanitised(options.write ?? ((text: string) => process.stdout.write(text)));
   const positional = argv.filter((a, i) => !a.startsWith('--') && argv[i - 1] !== '--values');
   const [namespace, type, field] = positional;
   const valuesAt = argv.indexOf('--values');
@@ -97,7 +98,7 @@ export async function runBackfillField(
       { namespace, type, field, values, apply, overwrite },
       {
         onChunk: (c) => {
-          if (json) write(`${JSON.stringify(c.body)}\n`);
+          if (json) write(`${jsonForTerminal(JSON.stringify(c.body))}\n`);
         }
       }
     );
@@ -112,7 +113,9 @@ export async function runBackfillField(
           : refusal.message
         : undefined;
     if (json)
-      write(`${JSON.stringify(refusal?.body ?? { message: transport ?? String(cause) })}\n`);
+      write(
+        `${jsonForTerminal(JSON.stringify(refusal?.body ?? { message: transport ?? String(cause) }))}\n`
+      );
     else if (refusal !== undefined && refusal.status !== undefined) {
       write(`HTTP ${refusal.status}: ${refusal.code ?? ''} ${refusal.serverMessage ?? ''}\n`);
       for (const v of body.invalid ?? []) write(`  ${v.id}: ${String(v.value)} (${v.reason})\n`);

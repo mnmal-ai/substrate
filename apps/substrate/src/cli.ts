@@ -27,6 +27,7 @@ import { runNormaliseVocab } from './cli/normalise-vocab/main.js';
 import { runRun } from './cli/run/main.js';
 import { runServe } from './main.js';
 import { runMcp } from './mcp/server.js';
+import { sanitised } from './terminal-text.js';
 
 const HELP = `substrate — the Substrate CLI
 
@@ -165,8 +166,8 @@ export async function runCli(argv: string[]): Promise<number> {
       return await runFederate(
         rest,
         process.env,
-        (s) => process.stdout.write(s),
-        (s) => process.stderr.write(s)
+        sanitised((s) => process.stdout.write(s)),
+        sanitised((s) => process.stderr.write(s))
       );
     default:
       process.stderr.write(`substrate: unknown subcommand '${subcommand}'\n\n`);
