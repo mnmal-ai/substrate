@@ -16,7 +16,13 @@ export interface TableModel {
   readonly order: ProposalRow[];
 }
 
-const LABEL: Record<Kind, string> = { type: 'type', field: 'field', namespace: 'ns', word: 'word' };
+/** The short label each kind is listed under. */
+export const LABEL: Record<Kind, string> = {
+  type: 'type',
+  field: 'field',
+  namespace: 'ns',
+  word: 'word'
+};
 /** The gutter a proposal line starts with; the cursor row swaps it for the glyph. */
 export const GUTTER = '   ';
 const NAME_CAP = 28;

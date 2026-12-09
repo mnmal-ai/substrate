@@ -1,18 +1,31 @@
 /**
  * `/approvals`: the proposals waiting for approval, live while open. Unlocked it reads as the
  * admin identity, locked as the agent. Enter shows a proposal's definition, `d` toggles the
- * recently decided ones in, `r` reads now. Locking closes a table that was read as admin.
+ * recently decided ones in, `r` reads now. Unlocked, `a` approves and `x` rejects the proposal under
+ * the cursor, each through a review confirmed with `y`; reject asks for its reason first. Locking
+ * closes a table that was read as admin, and every decision panel.
  */
 
 import { AuthError } from '@mnmal-ai/substrate/client';
 import type { Schema } from '@mnmal-ai/substrate/sdk';
 import { defineModule, type ModuleCtx, type TuiModule } from '@mnmal-ai/surface-core';
+import { wrapCells } from '@mnmal-ai/surface-kit';
+import { refusalOf } from '../admin/refusal.js';
 import type { TuiDeps } from '../deps.js';
 import { KEYS_CHROME } from '../keys/editor.js';
 import { hintParts, type Line, linesView, type Part, partsLine, truncateParts } from '../lines.js';
 import { clean } from '../text.js';
-import { detailLines, headParts, isWaiting, type TableLine, tableModel } from './layout.js';
 import {
+  detailLines,
+  headParts,
+  isWaiting,
+  LABEL,
+  qualified,
+  type TableLine,
+  tableModel
+} from './layout.js';
+import {
+  decideFrame,
   gateOf,
   type ProposalRow,
   proposalNamespaces,
@@ -42,7 +55,33 @@ export interface ApprovalsState {
   scroll: number;
 }
 
-export type ApprovalsPanels = { approvals: ApprovalsState };
+/** The reason prompt a reject passes through. */
+export interface ReasonState {
+  row: ProposalRow;
+  error: string | null;
+  /** The table to return to. */
+  back: ApprovalsState;
+}
+
+export interface DecideState {
+  row: ProposalRow;
+  action: 'approve' | 'reject';
+  reason: string | null;
+  /** The admin kid shown as the signer. */
+  kid: string;
+  stage: 'review' | 'applying' | 'refused';
+  /** The server's answer, cleaned, one entry per line. */
+  refusal: readonly string[] | null;
+  /** The table to return to. */
+  back: ApprovalsState;
+}
+
+export type DecidePanels = { approvalReason: ReasonState; approvalDecide: DecideState };
+export type ApprovalsPanels = { approvals: ApprovalsState } & DecidePanels;
+
+/** The longest reason the server stores. */
+const REASON_MAX = 2000;
+const LOCKED_LINE = 'approvals closed — admin locked';
 type Panels = ApprovalsPanels;
 type Ctx = ModuleCtx<Panels>;
 
@@ -318,6 +357,143 @@ export function approvalsModule(
     ];
   };
 
+  /** The proposal under the cursor when a decision may be sent for it. */
+  const decidable = (s: ApprovalsState): ProposalRow | undefined => {
+    const row = picked(s);
+    return canDecide(s) && s.note === null && row !== undefined && isWaiting(row) ? row : undefined;
+  };
+
+  const decideHead = (action: DecideState['action'], row: ProposalRow, glyph: string): Part[] => [
+    { text: glyph, tone: 'accent' },
+    { text: ' ' },
+    { text: action, tone: 'text', bold: true },
+    { text: ` · ${LABEL[row.kind]} ${qualified(row)}`, tone: 'dimMid' }
+  ];
+
+  const decideView = (
+    s: DecideState,
+    glyph: string,
+    armed: { readonly label: string } | undefined,
+    w: number,
+    h: number
+  ): Line[] => {
+    const wrap = (text: string, tone?: Line['tone']): Line[] =>
+      wrapCells(clean(text), Math.max(8, w - 2)).map((l) => ({
+        text: `  ${l}`,
+        ...(tone !== undefined ? { tone } : {})
+      }));
+    const key = Object.keys(decideFrame(s.row, s.action))[0] ?? '';
+    const foot: Line[] = [
+      ...(s.reason !== null ? wrap(`rejection reason: ${s.reason}`) : []),
+      ...wrap(`sends ${key}`),
+      ...(s.stage === 'review'
+        ? [
+            ...wrap(`signed as admin ${s.kid}; nothing has been sent`, 'warn'),
+            ...(s.row.proposedBy === s.kid
+              ? wrap('this key proposed it: the server will refuse self_approval', 'warn')
+              : [])
+          ]
+        : []),
+      ...(s.stage === 'applying' ? [{ text: '  sending…' }] : []),
+      ...(s.refusal ?? []).flatMap((l) => wrap(l, 'error')),
+      {
+        text:
+          s.stage === 'review'
+            ? armed !== undefined
+              ? `  y — ${armed.label} · enter confirms · esc back`
+              : `  y then enter to ${s.action} · esc back`
+            : s.stage === 'refused'
+              ? '  esc back'
+              : '',
+        tone: 'dim'
+      }
+    ];
+    const def = detailLines(s.row, w);
+    // The decision lines always show; the definition takes the rows left and says when it is cut.
+    const room = Math.max(1, h - 1 - foot.length);
+    const shown =
+      def.length <= room
+        ? def
+        : [
+            ...def.slice(0, room - 1),
+            {
+              text: `  … ${def.length - room + 1} more lines — esc, then enter shows the whole definition`,
+              tone: 'warn' as const
+            }
+          ];
+    return [partsLine(truncateParts(decideHead(s.action, s.row, glyph), w)), ...shown, ...foot];
+  };
+
+  /** What a refusal with this code needs the operator to do, when there is something. */
+  const remedy = (code: string, row: ProposalRow): string[] =>
+    code === 'policy_denied'
+      ? [
+          `this needs ${gate?.capability ?? 'substrate.approve'} in ${row.kind === 'word' ? row.group : row.decideIn} — grant it in /keys`
+        ]
+      : [];
+
+  /** Sends the decision as the admin identity; the answer lands in the panel, or reopens the table. */
+  const apply = (s: DecideState, ctx: Ctx): DecideState | undefined => {
+    if (s.stage !== 'review') return undefined;
+    if (!deps.admin.unlocked()) {
+      ctx.close();
+      ctx.print(LOCKED_LINE, 'warn');
+      return undefined;
+    }
+    const frame = decideFrame(s.row, s.action, s.reason ?? undefined);
+    const key = Object.keys(frame)[0] ?? '';
+    const ours = (fn: (x: DecideState) => DecideState) =>
+      ctx.update('approvalDecide', (x) =>
+        x.row.id === s.row.id && x.stage === 'applying' ? fn(x) : x
+      );
+    const refuse = (lines: string[]) => ours((x) => ({ ...x, stage: 'refused', refusal: lines }));
+    deps.admin
+      .run(({ client }) => client.mutate(frame))
+      .then(
+        (env) => {
+          const errors = (
+            Array.isArray((env as { errors?: unknown }).errors)
+              ? (env as { errors?: unknown }).errors
+              : []
+          ) as { code?: unknown; message?: unknown }[];
+          if (errors.length === 0 && key in (env.data ?? {})) {
+            // The transcript keeps the record whether or not the panel is still open.
+            ctx.print(
+              `${s.action === 'approve' ? 'approved' : 'rejected'} ${LABEL[s.row.kind]} ${qualified(s.row)}`,
+              'ok'
+            );
+            let open = false;
+            ours((x) => {
+              open = true;
+              return x;
+            });
+            if (open) openTable(ctx, s.back);
+            return;
+          }
+          refuse(
+            errors.length > 0
+              ? errors.flatMap((e) => [
+                  `${clean(String(e.code))}: ${clean(String(e.message))}`,
+                  ...remedy(String(e.code), s.row)
+                ])
+              : [`${key}: absent from data — not applied`]
+          );
+        },
+        (err: unknown) => {
+          const r = refusalOf(err);
+          refuse([
+            `${r.code}: ${r.message}`,
+            ...remedy(r.code, s.row),
+            // No HTTP answer: the server may or may not have applied it.
+            ...(r.code === 'error'
+              ? ['the outcome is unknown — the table shows what the server holds']
+              : [])
+          ]);
+        }
+      );
+    return { ...s, stage: 'applying' };
+  };
+
   return defineModule<Panels>('substrate.approvals', {
     commands: [
       {
@@ -350,7 +526,9 @@ export function approvalsModule(
           { key: 'enter', act: 'in' },
           { key: 'backspace', act: 'out' },
           { key: 'd', act: 'toggleDecided' },
-          { key: 'r', act: 'refresh' }
+          { key: 'r', act: 'refresh' },
+          { key: 'a', act: 'approve' },
+          { key: 'x', act: 'reject' }
         ],
         on: {
           up: move(-1),
@@ -367,7 +545,91 @@ export function approvalsModule(
           refresh: (_s, ctx) => {
             void tick(ctx, true);
             return undefined;
+          },
+          approve: (s, ctx) => {
+            const row = decidable(s);
+            const st = deps.admin.state();
+            if (row === undefined || st.kind !== 'unlocked') return undefined;
+            stop();
+            ctx.setDraft('');
+            ctx.open('approvalDecide', {
+              row,
+              action: 'approve',
+              reason: null,
+              kid: st.kid,
+              stage: 'review',
+              refusal: null,
+              back: s
+            });
+            return undefined;
+          },
+          reject: (s, ctx) => {
+            const row = decidable(s);
+            if (row === undefined) return undefined;
+            if (row.kind === 'word') {
+              ctx.print(
+                'a word is not rejected: veto it by archiving its record with /admin mutate',
+                'warn'
+              );
+              return undefined;
+            }
+            stop();
+            ctx.setDraft('');
+            ctx.open('approvalReason', { row, error: null, back: s });
+            return undefined;
           }
+        }
+      },
+      approvalReason: {
+        ...KEYS_CHROME,
+        view: ({ state, theme, size }) =>
+          linesView(
+            [
+              partsLine(
+                truncateParts(decideHead('reject', state.row, theme.glyph.title), size.columns)
+              ),
+              { text: '  reason for rejecting (required), then enter' },
+              ...(state.error !== null
+                ? [{ text: `  ${state.error}`, tone: 'error' as const }]
+                : []),
+              { text: '  esc back', tone: 'dim' }
+            ],
+            theme
+          ),
+        submit: (s, line, ctx) => {
+          const reason = line.trim();
+          if (reason === '') return { ...s, error: 'a reason is required' };
+          if (reason.length > REASON_MAX)
+            return { ...s, error: `at most ${REASON_MAX} characters` };
+          const st = deps.admin.state();
+          if (st.kind !== 'unlocked') return undefined;
+          ctx.setDraft('');
+          ctx.open('approvalDecide', {
+            row: s.row,
+            action: 'reject',
+            reason,
+            kid: st.kid,
+            stage: 'review',
+            refusal: null,
+            back: s.back
+          });
+          return undefined;
+        },
+        escape: (s, ctx) => {
+          openTable(ctx, s.back);
+          return undefined;
+        }
+      },
+      approvalDecide: {
+        ...KEYS_CHROME,
+        view: ({ state, theme, armed, size }) =>
+          linesView(decideView(state, theme.glyph.title, armed, size.columns, size.rows), theme),
+        confirm: [{ key: 'y', act: 'apply', label: 'sends this decision' }],
+        on: { apply: (s, ctx) => apply(s, ctx) },
+        escape: (s, ctx) => {
+          if (s.stage === 'applying') return s;
+          openTable(ctx, s.back);
+          return undefined;
         }
       }
     },
@@ -381,10 +643,16 @@ export function approvalsModule(
           adminOpen = s.source === 'admin';
           return s;
         });
+        for (const p of ['approvalReason', 'approvalDecide'] as const) {
+          ctx.update(p, (x) => {
+            adminOpen = true;
+            return x;
+          });
+        }
         if (!adminOpen) return;
         stop();
         ctx.close();
-        ctx.print('approvals closed — admin locked', 'warn');
+        ctx.print(LOCKED_LINE, 'warn');
       });
       return () => {
         disposed = true;

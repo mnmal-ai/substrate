@@ -294,3 +294,270 @@ describe('/approvals, read-only', () => {
     app.unmount();
   });
 });
+
+describe('/approvals, deciding', () => {
+  const ok = (key: string): PackEnvelope =>
+    ({
+      schemaVersion: 'v',
+      data: { [key]: { id: ID_A, status: 'applied' } },
+      shapes: {}
+    }) as PackEnvelope;
+  const refused = (code: string, message: string): PackEnvelope =>
+    ({
+      schemaVersion: 'v',
+      data: {},
+      shapes: {},
+      errors: [{ code, message }]
+    }) as unknown as PackEnvelope;
+  const type = async (app: { stdin: { write(s: string): void } }, ...keys: string[]) => {
+    for (const k of keys) await press(app, k);
+  };
+  /** An unlocked app over a server answering `answer`, deciding through `mutate`. */
+  async function unlocked(
+    answer: Answer,
+    mutate: (frame: QualifiedFrame) => Promise<PackEnvelope>,
+    kid?: string
+  ) {
+    const s = server(answer);
+    const a = fakeAdmin({ query: s.query, mutate, federatedSchema: async () => SCHEMA }, kid);
+    const app = start({ admin: a.admin });
+    await open(app);
+    return { app, s, ...a };
+  }
+  const oneType = (over = {}) => waitingTypes(() => [typeRow(ID_A, 'Shipment', 2, over)]);
+  const params = (f: QualifiedFrame | undefined, key: string) =>
+    (f as Record<string, { params?: unknown }> | undefined)?.[key]?.params;
+
+  it('approves a type: review, y, one frame by id, and the table again', async () => {
+    const t = await unlocked(oneType(), async () => ok('app/approve_proposal'));
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'a');
+    await until(() => expect(t.app.frame()).toContain('app/approve_proposal'));
+    expect(t.app.frame()).toContain('carrier');
+    expect(t.app.frame()).toContain('signed as admin owner-b@box');
+    expect(t.calls.mutate).toHaveLength(0);
+    const reads = t.s.seen.length;
+    await type(t.app, 'y', ENTER);
+    await until(() => expect(t.calls.mutate).toHaveLength(1));
+    expect(Object.keys(t.calls.mutate[0] ?? {})).toEqual(['app/approve_proposal']);
+    expect(params(t.calls.mutate[0], 'app/approve_proposal')).toEqual({ id: ID_A });
+    await until(() => expect(t.app.frame()).toContain('approved type app/Shipment'));
+    await until(() => expect(t.s.seen.length).toBeGreaterThan(reads));
+    expect(t.app.frame()).toContain('a approve');
+    t.app.unmount();
+  });
+
+  it('approves a namespace and a word on the control plane, a word by id alone', async () => {
+    const base = {
+      id: ID_A,
+      proposedBy: 'agent-a@box',
+      proposedAt: new Date(NOW).toISOString()
+    };
+    const key = '_system_proposals/approve_proposal';
+    const ns = await unlocked(
+      (k, p) =>
+        k.endsWith('NamespaceProposal') && isWaitingAsk(p)
+          ? [{ ...base, ns: 'billing', status: 'awaiting', proposedReason: 'r' }]
+          : [],
+      async () => ok(key)
+    );
+    await until(() => expect(ns.app.frame()).toContain('billing'));
+    await type(ns.app, 'a', 'y', ENTER);
+    await until(() => expect(ns.calls.mutate).toHaveLength(1));
+    expect(Object.keys(ns.calls.mutate[0] ?? {})).toEqual([key]);
+    await until(() => expect(ns.app.frame()).toContain('approved ns billing'));
+    ns.app.unmount();
+
+    const word = await unlocked(
+      (k, p) =>
+        k.endsWith('ActionProposal') && isWaitingAsk(p)
+          ? [
+              {
+                ...base,
+                status: 'earned',
+                targetNamespace: 'app',
+                targetType: 'Todo',
+                name: 'start',
+                uses: 5,
+                declJson: '{}',
+                sketch: 's'
+              }
+            ]
+          : [],
+      async () => ok(key)
+    );
+    await until(() => expect(word.app.frame()).toContain('Todo.start'));
+    await type(word.app, 'a', 'y', ENTER);
+    await until(() => expect(word.calls.mutate).toHaveLength(1));
+    expect(params(word.calls.mutate[0], key)).toEqual({ id: ID_A });
+    // A word is not rejected.
+    await until(() => expect(word.app.frame()).toContain('Todo.start'));
+    await press(word.app, 'x');
+    await until(() => expect(word.app.frame()).toContain('veto'));
+    expect(word.calls.mutate).toHaveLength(1);
+    word.app.unmount();
+  });
+
+  it('rejects with a reason, and holds an empty one at the prompt', async () => {
+    const t = await unlocked(oneType(), async () => ok('app/reject_proposal'));
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'x');
+    await until(() => expect(t.app.frame()).toContain('reason for rejecting'));
+    await press(t.app, ENTER);
+    await until(() => expect(t.app.frame()).toContain('a reason is required'));
+    expect(t.calls.mutate).toHaveLength(0);
+    await type(t.app, ...'not needed', ENTER);
+    await until(() => expect(t.app.frame()).toContain('app/reject_proposal'));
+    expect(t.app.frame()).toContain('not needed');
+    await type(t.app, 'y', ENTER);
+    await until(() => expect(t.calls.mutate).toHaveLength(1));
+    expect(params(t.calls.mutate[0], 'app/reject_proposal')).toEqual({
+      id: ID_A,
+      reason: 'not needed'
+    });
+    await until(() => expect(t.app.frame()).toContain('rejected type app/Shipment'));
+    t.app.unmount();
+  });
+
+  it('locked: a and x send nothing and open nothing', async () => {
+    const s = server(oneType());
+    const app = start({ query: s.query });
+    await open(app);
+    await until(() => expect(app.frame()).toContain('Shipment'));
+    const before = app.frame();
+    await type(app, 'a', 'x');
+    expect(app.frame()).not.toContain('approve_proposal');
+    expect(app.frame()).not.toContain('reason for rejecting');
+    expect(app.frame()).toContain(before.split('\n')[0] ?? '');
+    app.unmount();
+  });
+
+  it.each([
+    ['self_approval', 'the proposer cannot approve', 'self_approval: the proposer cannot approve'],
+    ['policy_denied', 'denied', 'policy_denied: denied']
+  ])('shows a %s refusal as the server said it and keeps the row', async (code, message, shown) => {
+    const t = await unlocked(oneType(), async () => refused(code, message));
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await type(t.app, 'a', 'y', ENTER);
+    await until(() => expect(t.app.frame()).toContain(shown));
+    if (code === 'policy_denied') {
+      expect(t.app.frame()).toContain('substrate.approve');
+      expect(t.app.frame()).toContain('/keys');
+    }
+    await press(t.app, ESC);
+    await until(() => expect(t.app.frame()).toContain('a approve'));
+    expect(t.app.frame()).toContain('Shipment');
+    t.app.unmount();
+  });
+
+  it('treats a key absent from data as not applied', async () => {
+    const t = await unlocked(
+      oneType(),
+      async () => ({ schemaVersion: 'v', data: {}, shapes: {} }) as PackEnvelope
+    );
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await type(t.app, 'a', 'y', ENTER);
+    await until(() => expect(t.app.frame()).toContain('absent from data — not applied'));
+    expect(t.app.frame()).not.toContain('approved type');
+    t.app.unmount();
+  });
+
+  it('shows not_awaiting, then a table without the proposal', async () => {
+    let rows: unknown[] = [typeRow(ID_A, 'Shipment', 2)];
+    const t = await unlocked(
+      waitingTypes(() => rows),
+      async () => {
+        rows = [];
+        return refused('not_awaiting', 'already decided');
+      }
+    );
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await type(t.app, 'a', 'y', ENTER);
+    await until(() => expect(t.app.frame()).toContain('not_awaiting: already decided'));
+    await press(t.app, ESC);
+    await until(() => expect(t.app.frame()).toContain('nothing is waiting'));
+    t.app.unmount();
+  });
+
+  it('says the outcome is unknown when the send fails in transport', async () => {
+    const t = await unlocked(oneType(), async () => {
+      throw new Error('socket hang up');
+    });
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await type(t.app, 'a', 'y', ENTER);
+    await until(() => expect(t.app.frame()).toContain('socket hang up'));
+    expect(t.app.frame()).toContain('the outcome is unknown');
+    t.app.unmount();
+  });
+
+  it('warns before sending when the admin key proposed it', async () => {
+    const t = await unlocked(oneType(), async () => ok('app/approve_proposal'), 'agent-a@box');
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'a');
+    await until(() => expect(t.app.frame()).toContain('self_approval'));
+    expect(t.calls.mutate).toHaveLength(0);
+    t.app.unmount();
+  });
+
+  it('keeps hostile text inert in the review and the transcript', async () => {
+    const t = await unlocked(
+      waitingTypes(() => [
+        typeRow(ID_A, 'Ship\u001b[2Jment', 2, { proposedReason: 'why\u001b[2J‮ now' })
+      ]),
+      async () => ok('app/approve_proposal')
+    );
+    await until(() => expect(t.app.frame()).toContain('Ship'));
+    await press(t.app, 'a');
+    await until(() => expect(t.app.frame()).toContain('app/approve_proposal'));
+    expect(t.app.frame()).not.toContain('\u001b[2J');
+    expect(t.app.frame()).not.toContain('‮');
+    await type(t.app, 'y', ENTER);
+    await until(() => expect(t.app.frame()).toContain('approved type'));
+    expect(t.app.frame()).not.toContain('\u001b[2J');
+    t.app.unmount();
+  });
+
+  it('sends nothing when admin locks while the review is open', async () => {
+    const t = await unlocked(oneType(), async () => ok('app/approve_proposal'));
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'a');
+    await until(() => expect(t.app.frame()).toContain('app/approve_proposal'));
+    t.admin.lock('test');
+    await until(() => expect(t.app.frame()).toContain('approvals closed — admin locked'));
+    await type(t.app, 'y', ENTER);
+    await tick(80);
+    expect(t.calls.mutate).toHaveLength(0);
+    expect(t.app.frame()).not.toContain('signed as admin');
+    t.app.unmount();
+  });
+
+  it('does not read while the review is open, and reads again after', async () => {
+    const t = await unlocked(oneType(), async () => ok('app/approve_proposal'));
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'a');
+    await until(() => expect(t.app.frame()).toContain('app/approve_proposal'));
+    await tick(EVERY * 2);
+    const during = t.s.seen.length;
+    const from = Date.now();
+    await tick(EVERY * 4);
+    expect(Date.now() - from).toBeGreaterThanOrEqual(EVERY * 4);
+    expect(t.s.seen.length).toBe(during);
+    await press(t.app, ESC);
+    await until(() => expect(t.s.seen.length).toBeGreaterThan(during));
+    expect(t.app.frame()).toContain('Shipment');
+    t.app.unmount();
+  });
+
+  it('refuses an over-long reason at the prompt', async () => {
+    const t = await unlocked(oneType(), async () => ok('app/reject_proposal'));
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'x');
+    await until(() => expect(t.app.frame()).toContain('reason for rejecting'));
+    t.app.stdin.write('z'.repeat(2001));
+    await tick(120);
+    await press(t.app, ENTER);
+    await until(() => expect(t.app.frame()).toContain('at most 2000 characters'));
+    expect(t.calls.mutate).toHaveLength(0);
+    t.app.unmount();
+  });
+});
