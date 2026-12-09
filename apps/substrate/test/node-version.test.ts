@@ -8,6 +8,14 @@ describe('nodeVersionRefusal', () => {
     expect(pkg.engines.node).toBe(`>=${MIN_NODE_VERSION}`);
   });
 
+  it('is the Node the container image installs', () => {
+    const dockerfile = readFileSync(
+      new URL('../../substrate-image/Dockerfile', import.meta.url),
+      'utf8'
+    );
+    expect(dockerfile).toContain(`ARG NODE_VERSION=${MIN_NODE_VERSION}\n`);
+  });
+
   it('refuses versions below the minimum, naming both', () => {
     for (const v of ['26.14.0', '26.13.1', '26.2.0', '24.11.1']) {
       const refusal = nodeVersionRefusal(v);

@@ -7,6 +7,7 @@ Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 ### Changed
 
 - **Node 26.15.0 or newer is required,** up from 26.13.1. 26.15.0 is the December 2026 security release. The binary refuses to start on an older Node and says which version it needs.
+- **The container image installs Node itself,** from nodejs.org onto `debian:trixie-slim`, checked against the release's SHA-256. It built from the `node:26` images before, which can trail a Node release by days. The image still runs as the `node` user.
 
 ## 1.2.0 (2026-12-09)
 
