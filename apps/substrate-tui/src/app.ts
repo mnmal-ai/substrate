@@ -3,6 +3,7 @@ import { marathon } from '@mnmal-ai/surface-theme';
 import { Box, Text } from 'ink';
 import { createElement } from 'react';
 import { adminModule } from './admin/module.js';
+import { approvalsModule } from './approvals/module.js';
 import { askModule } from './ask/module.js';
 import { dashModule } from './dash/module.js';
 import type { TuiDeps } from './deps.js';
@@ -29,6 +30,7 @@ export function buildModules(
       opts.doctorIntervalMs !== undefined ? { intervalMs: opts.doctorIntervalMs } : {}
     ),
     keysModule(deps),
+    approvalsModule(deps),
     surgeryModule(deps),
     askModule(deps, pager),
     pager.module,
