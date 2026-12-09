@@ -44,7 +44,7 @@ Add `-f docker-compose.yml -f docker-compose.embed.yml` for dense recall through
 
 ### npm
 
-Needs Node `>=26.13.1` and pnpm. `substrate init` scaffolds a runtime directory: the binary (with recall and proposals built in) and any optional plugins in one `node_modules`, and a `.env`. This one uses the memory store, which needs no database and keeps nothing across a restart:
+Needs Node `>=26.15.0` and pnpm. `substrate init` scaffolds a runtime directory: the binary (with recall and proposals built in) and any optional plugins in one `node_modules`, and a `.env`. This one uses the memory store, which needs no database and keeps nothing across a restart:
 
 ```bash
 npx @mnmal-ai/substrate init ~/my-substrate --yes --store=memory --plugins= --port=3100

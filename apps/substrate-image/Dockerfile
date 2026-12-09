@@ -7,11 +7,37 @@
 #
 #   docker build -t substrate -f apps/substrate-image/Dockerfile .
 #
-# Both FROM lines track package.json#engines.node, and the pnpm version tracks
+# Node comes from nodejs.org, checked against the release's published SHA-256,
+# so the image does not wait for a Node base image to be published. NODE_VERSION
+# tracks package.json#engines.node; change the two checksums with it, from
+# https://nodejs.org/dist/v<version>/SHASUMS256.txt. The pnpm version tracks
 # package.json#packageManager: the install runs --frozen-lockfile, so another
 # pnpm major would resolve a lockfile it did not write.
 
-FROM node:26 AS build
+FROM debian:trixie-slim AS node
+ARG NODE_VERSION=26.15.0
+ARG NODE_SHA256_X64=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0
+ARG NODE_SHA256_ARM64=7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67
+# curl also serves the HEALTHCHECK; the Node binary links libatomic.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl libatomic1; \
+    rm -rf /var/lib/apt/lists/*; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64; sha="$NODE_SHA256_X64" ;; \
+      arm64) arch=arm64; sha="$NODE_SHA256_ARM64" ;; \
+      *) echo "no Node checksum for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    tarball="node-v${NODE_VERSION}-linux-${arch}.tar.gz"; \
+    curl -fsSLO "https://nodejs.org/dist/v${NODE_VERSION}/${tarball}"; \
+    echo "${sha}  ${tarball}" | sha256sum -c -; \
+    tar -xzf "$tarball" -C /usr/local --strip-components=1 --no-same-owner; \
+    rm "$tarball" /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md; \
+    groupadd --gid 1000 node; \
+    useradd --uid 1000 --gid node --shell /bin/bash --create-home node; \
+    node --version
+
+FROM node AS build
 WORKDIR /repo
 RUN npm install -g pnpm@12.14.0
 
@@ -26,13 +52,8 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm-store \
     pnpm turbo build --filter=@mnmal-ai/substrate-image... && \
     pnpm --filter @mnmal-ai/substrate-image deploy --prod --legacy /deploy
 
-FROM node:26-slim
+FROM node
 WORKDIR /app
-
-# curl for the HEALTHCHECK.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
-    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build --chown=node:node /deploy /app
 

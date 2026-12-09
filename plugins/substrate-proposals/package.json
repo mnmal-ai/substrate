@@ -60,7 +60,7 @@
     "@mnmal-ai/substrate-types": ">=1.0.0-alpha.0 <2.0.0"
   },
   "engines": {
-    "node": ">=26.13.1"
+    "node": ">=26.15.0"
   },
   "substrate": {
     "tier": "coordinator",
