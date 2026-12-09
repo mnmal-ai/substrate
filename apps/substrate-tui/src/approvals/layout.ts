@@ -149,7 +149,23 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 const compact = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
 
-export function detailLines(row: ProposalRow, width: number): Line[] {
+/** At most `n` lines of `lines`, the last ending `…` when some were dropped. */
+export function capLines(lines: readonly string[], n: number): string[] {
+  if (lines.length <= n) return [...lines];
+  const kept = lines.slice(0, n);
+  kept[n - 1] = `${kept[n - 1]} …`;
+  return kept;
+}
+
+/**
+ * `opts.reasonLines` is for a view that must keep the definition on screen under its own head line:
+ * the proposer's reason is capped to that many lines, and the title line and the blank are left out.
+ */
+export function detailLines(
+  row: ProposalRow,
+  width: number,
+  opts: { readonly reasonLines?: number } = {}
+): Line[] {
   const out: Line[] = [];
   /** `text` cleaned and wrapped under `indent` spaces. */
   const put = (text: string, tone?: Line['tone'], indent = 2) => {
@@ -167,14 +183,22 @@ export function detailLines(row: ProposalRow, width: number): Line[] {
     else put(p === undefined ? String(v) : compact(p), undefined, 4);
   };
 
-  put(`${LABEL[row.kind]} ${qualified(row)}`);
+  if (opts.reasonLines === undefined) put(`${LABEL[row.kind]} ${qualified(row)}`);
   put(`proposed by ${row.proposedBy} · ${stamp(row.proposedAt)}`, 'dim');
-  if (row.reason !== null) put(`reason: ${row.reason}`);
+  if (row.reason !== null) {
+    if (opts.reasonLines === undefined) put(`reason: ${row.reason}`);
+    else
+      for (const l of capLines(
+        wrapCells(safe(`reason: ${row.reason}`), Math.max(8, width - 4)),
+        opts.reasonLines
+      ))
+        out.push({ text: `  ${l}` });
+  }
   if (row.decidedAt !== null || row.decidedBy !== null) {
     put(`${row.status} by ${row.decidedBy ?? 'unknown'} · ${stamp(row.decidedAt)}`);
     if (row.decisionReason !== null) put(`decision reason: ${row.decisionReason}`);
   }
-  out.push({ text: '' });
+  if (opts.reasonLines === undefined) out.push({ text: '' });
 
   const d = row.def;
   switch (row.kind) {

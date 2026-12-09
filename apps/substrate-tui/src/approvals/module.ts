@@ -16,6 +16,7 @@ import { KEYS_CHROME } from '../keys/editor.js';
 import { hintParts, type Line, linesView, type Part, partsLine, truncateParts } from '../lines.js';
 import { clean } from '../text.js';
 import {
+  capLines,
   detailLines,
   headParts,
   isWaiting,
@@ -72,6 +73,8 @@ export interface DecideState {
   stage: 'review' | 'applying' | 'refused';
   /** The server's answer, cleaned, one entry per line. */
   refusal: readonly string[] | null;
+  /** Lines of the definition scrolled past. */
+  scroll: number;
   /** The table to return to. */
   back: ApprovalsState;
 }
@@ -82,6 +85,8 @@ export type ApprovalsPanels = { approvals: ApprovalsState } & DecidePanels;
 /** The longest reason the server stores. */
 const REASON_MAX = 2000;
 const LOCKED_LINE = 'approvals closed — admin locked';
+/** Lines a reason may take in the review, so the definition and the decision lines stay on screen. */
+const REVIEW_REASON_LINES = 2;
 type Panels = ApprovalsPanels;
 type Ctx = ModuleCtx<Panels>;
 
@@ -384,12 +389,17 @@ export function approvalsModule(
       }));
     const key = Object.keys(decideFrame(s.row, s.action))[0] ?? '';
     const foot: Line[] = [
-      ...(s.reason !== null ? wrap(`rejection reason: ${s.reason}`) : []),
+      ...(s.reason !== null
+        ? capLines(
+            wrapCells(clean(`rejection reason: ${s.reason}`), Math.max(8, w - 4)),
+            REVIEW_REASON_LINES
+          ).map((l): Line => ({ text: `  ${l}` }))
+        : []),
       ...wrap(`sends ${key}`),
       ...(s.stage === 'review'
         ? [
             ...wrap(`signed as admin ${s.kid}; nothing has been sent`, 'warn'),
-            ...(s.row.proposedBy === s.kid
+            ...(s.action === 'approve' && s.row.proposedBy === s.kid
               ? wrap('this key proposed it: the server will refuse self_approval', 'warn')
               : [])
           ]
@@ -408,18 +418,17 @@ export function approvalsModule(
         tone: 'dim'
       }
     ];
-    const def = detailLines(s.row, w);
-    // The decision lines always show; the definition takes the rows left and says when it is cut.
-    const room = Math.max(1, h - 1 - foot.length);
+    const def = detailLines(s.row, w, { reasonLines: REVIEW_REASON_LINES });
+    // The definition takes the rows the decision lines leave, scrolls, and says when more is below.
+    const room = Math.max(2, h - 1 - foot.length);
+    const start = Math.max(0, Math.min(s.scroll, def.length - room));
+    const below = def.length - start - room;
     const shown =
-      def.length <= room
-        ? def
+      below <= 0
+        ? def.slice(start)
         : [
-            ...def.slice(0, room - 1),
-            {
-              text: `  … ${def.length - room + 1} more lines — esc, then enter shows the whole definition`,
-              tone: 'warn' as const
-            }
+            ...def.slice(start, start + room - 1),
+            { text: `  … ${below + 1} more lines · ↑↓ scroll`, tone: 'warn' as const }
           ];
     return [partsLine(truncateParts(decideHead(s.action, s.row, glyph), w)), ...shown, ...foot];
   };
@@ -559,6 +568,7 @@ export function approvalsModule(
               kid: st.kid,
               stage: 'review',
               refusal: null,
+              scroll: 0,
               back: s
             });
             return undefined;
@@ -611,6 +621,7 @@ export function approvalsModule(
             kid: st.kid,
             stage: 'review',
             refusal: null,
+            scroll: 0,
             back: s.back
           });
           return undefined;
@@ -625,7 +636,19 @@ export function approvalsModule(
         view: ({ state, theme, armed, size }) =>
           linesView(decideView(state, theme.glyph.title, armed, size.columns, size.rows), theme),
         confirm: [{ key: 'y', act: 'apply', label: 'sends this decision' }],
-        on: { apply: (s, ctx) => apply(s, ctx) },
+        keymap: [
+          { key: 'up', act: 'up' },
+          { key: 'down', act: 'down' }
+        ],
+        on: {
+          apply: (s, ctx) => apply(s, ctx),
+          up: (s) => ({ ...s, scroll: Math.max(0, s.scroll - 1) }),
+          // Bounded by the definition's length at any width: one line per wrapped line at least.
+          down: (s) => ({
+            ...s,
+            scroll: Math.min(s.scroll + 1, detailLines(s.row, 8).length)
+          })
+        },
         escape: (s, ctx) => {
           if (s.stage === 'applying') return s;
           openTable(ctx, s.back);

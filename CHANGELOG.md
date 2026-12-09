@@ -6,7 +6,7 @@ Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
 ### Added
 
-- **`/approvals` in `substrate-tui`.** It lists what waits behind the approval gate, refreshed every 5 seconds while open: types and fields in each namespace that takes proposals, and new namespaces and earned words on `_system_proposals`. Enter shows a proposal's definition, proposer and reason; `d` adds the 20 most recently decided of each kind. Unlocked with `/admin unlock`, `a` approves and `x` rejects, each through a review that shows the definition and the frame before `y` sends it, and a refusal is shown as the server said it. Decisions are signed by the admin key, which must hold the approve capability. A word cannot be rejected here: vetoing one stays an `/admin mutate`. Locked, the view is read-only and reads as the configured identity.
+- **`/approvals` in `substrate-tui`.** It lists what waits behind the approval gate, refreshed every 5 seconds while open: types and fields in each namespace that takes proposals, and new namespaces and earned words on `_system_proposals`. Enter shows a proposal's definition, proposer and reason; `d` adds the 20 most recently decided of each kind. Unlocked with `/admin unlock`, `a` approves and `x` rejects, each through a review that shows the definition and the frame before `y` then Enter sends it, and a refusal is shown as the server said it. Decisions are signed by the admin key, which must hold the approve capability. A word cannot be rejected here: vetoing one stays an `/admin mutate`. Locked, the view is read-only and reads as the configured identity.
 
 ### Fixed
 

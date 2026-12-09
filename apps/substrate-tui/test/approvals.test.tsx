@@ -60,7 +60,7 @@ const waitingTypes =
   (k, p) =>
     k === 'app/TypeProposal' && isWaitingAsk(p) ? rows() : [];
 
-function start(over: Partial<TuiDeps>, columns = 120) {
+function start(over: Partial<TuiDeps>, columns = 120, rows = 40) {
   const deps: TuiDeps = {
     endpoint: 'http://h',
     project: 'substrate',
@@ -77,7 +77,7 @@ function start(over: Partial<TuiDeps>, columns = 120) {
     modules: [approvalsModule(deps, { intervalMs: EVERY })],
     band: true
   });
-  const r = render(<App columns={columns} rows={40} />);
+  const r = render(<App columns={columns} rows={rows} />);
   return { ...r, deps, frame: () => r.lastFrame() ?? '' };
 }
 async function open(app: { stdin: { write(s: string): void } }) {
@@ -316,11 +316,12 @@ describe('/approvals, deciding', () => {
   async function unlocked(
     answer: Answer,
     mutate: (frame: QualifiedFrame) => Promise<PackEnvelope>,
-    kid?: string
+    kid?: string,
+    size: { columns: number; rows: number } = { columns: 120, rows: 40 }
   ) {
     const s = server(answer);
     const a = fakeAdmin({ query: s.query, mutate, federatedSchema: async () => SCHEMA }, kid);
-    const app = start({ admin: a.admin });
+    const app = start({ admin: a.admin }, size.columns, size.rows);
     await open(app);
     return { app, s, ...a };
   }
@@ -545,6 +546,73 @@ describe('/approvals, deciding', () => {
     await press(t.app, ESC);
     await until(() => expect(t.s.seen.length).toBeGreaterThan(during));
     expect(t.app.frame()).toContain('Shipment');
+    t.app.unmount();
+  });
+
+  it('keeps the definition and the decision lines on screen under a long proposer reason', async () => {
+    const t = await unlocked(
+      oneType({ proposedReason: 'word '.repeat(400) }),
+      async () => ok('app/approve_proposal'),
+      undefined,
+      { columns: 80, rows: 24 }
+    );
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'a');
+    await until(() => expect(t.app.frame()).toContain('app/approve_proposal'));
+    expect(t.app.frame()).toContain('carrier');
+    expect(t.app.frame()).toContain('signed as admin');
+    expect(t.app.frame()).toContain('esc back');
+    t.app.unmount();
+  });
+
+  it('scrolls a definition taller than the review, with the decision lines fixed', async () => {
+    const fields = Object.fromEntries(
+      Array.from({ length: 80 }, (_, i) => [`f${i}`, { kind: 'scalar', type: 'string' }])
+    );
+    const t = await unlocked(oneType({ fieldsJson: JSON.stringify(fields) }), async () =>
+      ok('app/approve_proposal')
+    );
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'a');
+    await until(() => expect(t.app.frame()).toContain('app/approve_proposal'));
+    expect(t.app.frame()).toContain('more lines');
+    expect(t.app.frame()).not.toContain('f79:');
+    for (let i = 0; i < 90; i++) t.app.stdin.write(DOWN);
+    await until(() => expect(t.app.frame()).toContain('f79:'));
+    expect(t.app.frame()).toContain('signed as admin');
+    expect(t.app.frame()).toContain('esc back');
+    t.app.unmount();
+  });
+
+  it('keeps the frame, the signer and the hint on screen under a long rejection reason', async () => {
+    const t = await unlocked(oneType(), async () => ok('app/reject_proposal'), undefined, {
+      columns: 80,
+      rows: 24
+    });
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'x');
+    await until(() => expect(t.app.frame()).toContain('reason for rejecting'));
+    t.app.stdin.write('word '.repeat(380));
+    await tick(150);
+    await press(t.app, ENTER);
+    await until(() => expect(t.app.frame()).toContain('app/reject_proposal'));
+    expect(t.app.frame()).toContain('signed as admin');
+    expect(t.app.frame()).toContain('esc back');
+    // The reason takes two of this small panel's rows; the definition is a scroll away.
+    for (let i = 0; i < 6; i++) t.app.stdin.write(DOWN);
+    await until(() => expect(t.app.frame()).toContain('carrier'));
+    expect(t.app.frame()).toContain('signed as admin');
+    t.app.unmount();
+  });
+
+  it('does not predict self_approval on a reject', async () => {
+    const t = await unlocked(oneType(), async () => ok('app/reject_proposal'), 'agent-a@box');
+    await until(() => expect(t.app.frame()).toContain('Shipment'));
+    await press(t.app, 'x');
+    await until(() => expect(t.app.frame()).toContain('reason for rejecting'));
+    await type(t.app, ...'no', ENTER);
+    await until(() => expect(t.app.frame()).toContain('app/reject_proposal'));
+    expect(t.app.frame()).not.toContain('self_approval');
     t.app.unmount();
   });
 
