@@ -52,6 +52,18 @@ export function truncateParts(parts: readonly Part[], max: number): Part[] {
   return out;
 }
 
+/** Key hints: key names text, actions dimMid, `·` separators dim. */
+export function hintParts(pairs: readonly (readonly [key: string, action: string])[]): Part[] {
+  return [
+    { text: '  ' },
+    ...pairs.flatMap(([key, action], i): Part[] => [
+      ...(i > 0 ? [{ text: ' · ', tone: 'dim' as const }] : []),
+      { text: key, tone: 'text' },
+      { text: ` ${action}`, tone: 'dimMid' }
+    ])
+  ];
+}
+
 /** Lines as a column of `Text`, each in its tone or parts: a joined string view has none to give. */
 export function linesView(lines: readonly Line[], theme: Theme): ReactNode {
   return (
