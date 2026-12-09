@@ -11,7 +11,10 @@ import { defineModule, type ModuleCtx, sanitise, type TuiModule } from '@mnmal-a
 import { truncateCells } from '@mnmal-ai/surface-kit';
 import { adminCapabilityOf } from '../admin/session.js';
 import type { TuiDeps } from '../deps.js';
-import { type Line, linesView, type Part, partsLine, truncateParts } from '../lines.js';
+import { hintParts, type Line, linesView, type Part, partsLine, truncateParts } from '../lines.js';
+
+export { hintParts };
+
 import { clean } from '../text.js';
 // A runtime cycle once editor imports loadKeys back (Tasks 6/7), safe because each side uses the other only inside functions.
 import { type EditorPanels, editorPanels, KEYS_CHROME, openEditor, switchTo } from './editor.js';
@@ -50,18 +53,6 @@ export function legendParts(): Part[] {
     { text: `  ${GRANT_LEGEND.slice(0, GRANT_LEGEND.lastIndexOf('a='))}`, tone: 'dim' },
     { text: 'a', tone: 'warn', bold: true },
     { text: GRANT_LEGEND.slice(GRANT_LEGEND.lastIndexOf('a=') + 1), tone: 'dim' }
-  ];
-}
-
-/** Key hints: key names text, actions dimMid, `·` separators dim. */
-export function hintParts(pairs: readonly (readonly [key: string, action: string])[]): Part[] {
-  return [
-    { text: '  ' },
-    ...pairs.flatMap(([key, action], i): Part[] => [
-      ...(i > 0 ? [{ text: ' · ', tone: 'dim' as const }] : []),
-      { text: key, tone: 'text' },
-      { text: ` ${action}`, tone: 'dimMid' }
-    ])
   ];
 }
 
