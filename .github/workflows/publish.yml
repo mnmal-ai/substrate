@@ -257,6 +257,38 @@ jobs:
             npx --yes npm@11.21.0 publish "$tgz" --access public --tag "$tag" --ignore-scripts
           done
 
+      # A stable release also takes `next`, so an install pinned to `next`
+      # never resolves older than `latest`. `next` stays put when it already
+      # names a later version line. This needs "Allow npm dist-tag" on each
+      # package's trusted-publisher entry. A failure here is annotated with
+      # the manual command and does not fail the job, so the tag job still runs.
+      - name: Point next at the stable release
+        continue-on-error: true
+        run: |
+          failed=0
+          for tgz in "$RUNNER_TEMP"/pkg/*.tgz; do
+            manifest=$(tar -xOzf "$tgz" package/package.json)
+            name=$(jq -r .name <<< "$manifest")
+            version=$(jq -r .version <<< "$manifest")
+            case "$version" in *-*) continue ;; esac
+            if ! tags=$(curl -sS --fail --retry 3 "https://registry.npmjs.org/-/package/${name/\//%2f}/dist-tags"); then
+              echo "::error::could not read the dist-tags of $name; run: npm dist-tag add $name@$version next"
+              failed=1
+              continue
+            fi
+            current=$(jq -r '.next // ""' <<< "$tags")
+            base=${current%%-*}
+            if [[ $base =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $base != "$version" && $(printf '%s\n' "$base" "$version" | sort -V | tail -n 1) == "$base" ]]; then
+              echo "$name next is $current, later than $version — left alone"
+              continue
+            fi
+            if ! npx --yes npm@11.21.0 dist-tag add "$name@$version" next; then
+              echo "::error::could not point $name next at $version; run: npm dist-tag add $name@$version next"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   release:
     name: Tag & GitHub release
     runs-on: ubuntu-latest
