@@ -84,7 +84,7 @@ A gated namespace in which no key holds the approve capability is frozen: its pr
 | `reject_proposal` | `<ns>/reject_proposal`, or `_system_proposals/reject_proposal` for a `NamespaceProposal`. | A key holding the approve capability in `<ns>`, or in `_system_proposals` for a namespace. | `id`; `reason`, required |
 | `withdraw_proposal` | `<ns>/withdraw_proposal`, or `_system_proposals/withdraw_proposal` for a `NamespaceProposal` or a word. | Only the key that proposed it, holding the propose capability in `<ns>` (in `_system_proposals` for a namespace). For a word, what coining it needs: `mutate` in the word's namespace. | `id` |
 
-Each takes the proposal row's `id`, which is a UUID. A `shortId` is refused with `invalid_params`, because short ids are numbered per type and could name either kind of record. Each answers with the proposal row as stored.
+Each takes the proposal row's `id`, which is a UUID. A `shortId` is refused with `invalid_params`, because short ids are numbered per type and could name either kind of record. Each answers with the proposal row as stored. `substrate-tui` has a view for this: `/approvals` lists what is waiting and, with admin unlocked, approves and rejects as the admin key, which needs the approve capability like any other approver.
 
 - **Only an awaiting proposal is decided.** One already decided, archived or superseded by code is refused `not_awaiting`.
 - **The proposer cannot approve.** The key that proposed a proposal is refused `self_approval`, whatever capabilities it holds. Withdrawing is the proposer's alone (`not_proposer`).

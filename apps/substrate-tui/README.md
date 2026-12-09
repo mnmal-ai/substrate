@@ -14,6 +14,7 @@ Without an admin identity it is read-only.
 - `/dash` shows service, traffic and engine metrics, live while open.
 - `/doctor` runs live checks against this deployment.
 - `/keys` shows the active key table.
+- `/approvals` lists the proposals waiting for approval, live while open: types, fields, new namespaces and earned words. Enter shows what a proposal would add, `d` shows the recently decided ones, `r` reads now. With admin unlocked, `a` approves and `x` rejects the proposal under the cursor, each after a review confirmed with `y`; a reject asks for its reason first. The admin key signs the decision, so it must hold the approve capability (`substrate.approve` by default) where the change lands, and it cannot decide a proposal it made.
 - `/admin unlock|lock|status` unlocks or locks the admin identity. It relocks after `SUBSTRATE_TUI_ADMIN_IDLE_MINUTES` of idle time (default 15).
 - With admin unlocked: `/drop-namespace` and `/drop-type` (preview first, then type the target to confirm), `/backfill` (write a field from a JSON file of row id → value), `/normalise` (migrate a field's aliases to canonical values), `/reindex` (re-embed the embedded types, page by page).
 

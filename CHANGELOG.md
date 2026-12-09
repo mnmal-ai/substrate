@@ -4,6 +4,10 @@ Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
 ## Unreleased
 
+### Added
+
+- **`/approvals` in `substrate-tui`.** It lists what waits behind the approval gate, refreshed every 5 seconds while open: types and fields in each namespace that takes proposals, and new namespaces and earned words on `_system_proposals`. Enter shows a proposal's definition, proposer and reason; `d` adds the 20 most recently decided of each kind. Unlocked with `/admin unlock`, `a` approves and `x` rejects, each through a review that shows the definition and the frame before `y` sends it, and a refusal is shown as the server said it. Decisions are signed by the admin key, which must hold the approve capability. A word cannot be rejected here: vetoing one stays an `/admin mutate`. Locked, the view is read-only and reads as the configured identity.
+
 ### Fixed
 
 - **A type whose fields map to one Postgres column is refused when its storage is set up,** with `ColumnNameClashError` naming both fields and the column. A field name that is not lower-case `[a-z0-9_]` gets a hashed column name, and a second field can spell that hashed name literally; the two then shared a column. Proposals have refused such names since 1.1.0; this covers types defined in code. A new field is also refused when a field already recorded for the type, declared or not, holds its column. A store that already records a clashing pair boots as before.
