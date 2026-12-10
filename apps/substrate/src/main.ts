@@ -129,6 +129,7 @@ export async function runServe(): Promise<void> {
   const {
     engine,
     datasets: composedDatasets,
+    nsDefs,
     sql: storeSql,
     server,
     dataset,
@@ -180,6 +181,7 @@ export async function runServe(): Promise<void> {
     storeSql,
     stores: { recallStore, lexicalStore },
     composedDatasets,
+    nsDefs,
     sentinelClientConfig,
     bridgeRegistry,
     engine

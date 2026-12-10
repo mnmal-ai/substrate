@@ -39,6 +39,7 @@ import type {
   OrderedBy,
   Policy,
   PostWriteHook,
+  Retention,
   Row
 } from '@mnmal-ai/substrate-types';
 import { assertTypeActions } from './actions.js';
@@ -154,6 +155,13 @@ export interface TypeInput {
    * from its profile's lower `minRowsLargeHint` rather than `minRows`.
    */
   expectedSize?: 'small' | 'large';
+  /**
+   * A rolling window: each sweep cycle hard-deletes the live rows whose
+   * `field` is more than `days` old, with no tombstone and no write event.
+   * `field` is `createdAt` or a date field declared `indexed: true`. The type
+   * may declare no crossRef field and be no crossRef's target in this namespace.
+   */
+  retention?: Retention;
 }
 
 export interface DefineNamespaceOptions {
@@ -245,6 +253,7 @@ export function defineNamespace(
     }
     if (typeInput.orderedBy !== undefined) assertOrderedBy(typeName, typeInput);
     assertTypeActions(typeName, typeInput);
+    if (typeInput.retention !== undefined) assertRetention(namespace, typeName, types);
     const size: unknown = typeInput.expectedSize;
     if (size !== undefined && size !== 'small' && size !== 'large') {
       throw new Error(
@@ -408,6 +417,48 @@ export function assertOrderedBy(
       `${where}: field '${name}' is ${kind}; only date, number, int16, int32 and int64 fields, ` +
         `or ${[...ORDERED_BY_METADATA_COLUMNS].join(', ')}, can be a natural order`
     );
+  }
+}
+
+/**
+ * Throws unless `retention` on `typeName` names `createdAt` or an indexed date
+ * field and a whole number of days, on a type no crossRef leaves or reaches.
+ */
+export function assertRetention(
+  namespace: string,
+  typeName: string,
+  types: Record<string, Pick<TypeInput, 'fields' | 'retention'>>
+): void {
+  const where = `retention on ${typeName}`;
+  const def = types[typeName];
+  const retention = def?.retention as { field?: unknown; days?: unknown } | undefined;
+  if (def === undefined || retention === undefined) return;
+  const { field: name, days } = retention;
+  if (typeof days !== 'number' || !Number.isInteger(days) || days < 1) {
+    throw new Error(`${where}: days must be a whole number of at least 1, got ${String(days)}`);
+  }
+  if (typeof name !== 'string') throw new Error(`${where}: field must be a field name`);
+  if (name !== 'createdAt') {
+    const field = def.fields[name];
+    if (field === undefined) throw new Error(`${where}: unknown field '${name}'`);
+    if (!(field.kind === 'scalar' && field.type === 'date' && field.indexed === true)) {
+      throw new Error(
+        `${where}: field '${name}' must be a date field declared indexed: true, or createdAt`
+      );
+    }
+  }
+  const own = Object.entries(def.fields).find(([, f]) => f.kind === 'crossRef');
+  if (own !== undefined) {
+    throw new Error(`${where}: the type declares crossRef '${own[0]}'; a retained type has none`);
+  }
+  for (const [other, otherDef] of Object.entries(types)) {
+    for (const [fieldName, f] of Object.entries(otherDef.fields)) {
+      if (f.kind === 'crossRef' && f.ns === namespace && f.type === typeName) {
+        throw new Error(
+          `${where}: ${other}.${fieldName} references it; a retained type is no crossRef's target`
+        );
+      }
+    }
   }
 }
 

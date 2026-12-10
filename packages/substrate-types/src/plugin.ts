@@ -277,6 +277,19 @@ export interface EmbedSourceContext {
 }
 
 /**
+ * A rolling retention window for an append-only type. Each sweep cycle
+ * hard-deletes the live rows whose `field` is more than `days` old: no
+ * tombstone, no write event, and the space is free at once.
+ *
+ * `field` is `createdAt` or a date field declared `indexed: true`. The type
+ * may declare no crossRef field and be no crossRef's target in its namespace.
+ */
+export interface Retention {
+  field: string;
+  days: number;
+}
+
+/**
  * A declared index over a type's scalar or crossRef fields, built by the
  * engine with the same expressions the filter compiler emits.
  *
@@ -358,6 +371,8 @@ export interface NamespaceTypeDef {
   ordering?: 'visible';
   /** Size hint: `large` lowers the index advisor's row minimum for this type. */
   expectedSize?: 'small' | 'large';
+  /** A rolling window the sweep enforces by hard delete. See {@link Retention}. */
+  retention?: Retention;
   // [key: string]: unknown absorbs slots NamespaceTypeDef doesn't name
   // (policy, autoCrud, purgeable, adminCapability, etc.).
   [key: string]: unknown;

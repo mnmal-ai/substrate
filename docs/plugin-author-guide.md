@@ -997,6 +997,30 @@ The engine injects `id`, `shortId` and the `_metadata` fields (`createdAt`,
 rejected at definition time. Clients that send server-managed fields on
 create or update are rejected with `client_supplied_server_field`.
 
+### Retention
+
+`retention` on a type keeps a rolling window of an append-only type:
+
+```ts
+PriceRead: {
+  fields: { cert: field.string(), readAt: field.date({ indexed: true }) },
+  retention: { field: 'readAt', days: 90 }
+}
+```
+
+Each sweep cycle (`SUBSTRATE_SWEEP_INTERVAL_MS`, 5 minutes by default)
+hard-deletes the live rows whose `field` is more than `days` old, oldest first.
+It writes no tombstone, so the space is free at once and
+`SUBSTRATE_TOMBSTONE_RETENTION_DAYS` does not apply. It fires no write event
+and no `postWrite`, so a subscriber never hears of the rows going. One cycle
+removes at most 1,000,000 rows of a type; a backlog drains over the following
+cycles.
+
+`field` is `createdAt` or a date field declared `indexed: true`, and `days` is a
+whole number of at least 1. A row whose field is null is kept. The type may
+declare no crossRef field and be no crossRef's target in its namespace, since a
+purged row would leave edges behind. `retention` is for types defined in code.
+
 ## Field DSL reference
 
 Every `field.*` builder in `@mnmal-ai/substrate/sdk` returns a plain
