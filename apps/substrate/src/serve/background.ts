@@ -24,10 +24,12 @@ import type {
   Dataset,
   EdgesStore,
   IdempotencyStore,
+  NamespaceDefinition,
   SweepDeps,
   SweepState
 } from '@mnmal-ai/substrate-types';
 import type { Sql } from 'postgres';
+import { runRetentionPurge } from '../retention-purge.js';
 import { runSweepCycle, SweepStageError } from '../sweep-cycle.js';
 import type { ParsedConfig } from './config.js';
 import { MS_PER_DAY } from './config.js';
@@ -53,6 +55,7 @@ export function startBackground(args: {
   storeSql: Sql | null;
   stores: Pick<RecallStores, 'recallStore' | 'lexicalStore'>;
   composedDatasets: MemoryDatasetRegistry;
+  nsDefs: ReadonlyMap<string, NamespaceDefinition>;
   sentinelClientConfig: SentinelClientConfig | null;
   bridgeRegistry: MemoryBridgeRegistry;
   engine: Engine;
@@ -67,6 +70,7 @@ export function startBackground(args: {
     storeSql,
     stores,
     composedDatasets,
+    nsDefs,
     sentinelClientConfig,
     bridgeRegistry,
     engine
@@ -132,7 +136,21 @@ export function startBackground(args: {
         : null;
     // Fifth stage: drop expired `act` result records (memory and pg alike).
     const actReapFn = (): Promise<unknown> => actResultStore.reapExpired() as Promise<unknown>;
-    const cycle = () => runSweepCycle(sweepFn, reapFn, purgeFn, embeddingsGcFn, actReapFn);
+    // Retention runs first, so embeddings-gc sheds its rows' vectors this tick.
+    // Its failure is logged and the other stages still run.
+    const cycle = async () => {
+      try {
+        const purged = await runRetentionPurge(nsDefs.values(), (ns) => composedDatasets.get(ns));
+        if (Object.keys(purged).length > 0) {
+          process.stdout.write(`retention_purge ${JSON.stringify(purged)}\n`);
+        }
+      } catch (err) {
+        process.stderr.write(
+          `sweep cycle failed [retention-purge]: ${err instanceof Error ? err.message : String(err)}\n`
+        );
+      }
+      return runSweepCycle(sweepFn, reapFn, purgeFn, embeddingsGcFn, actReapFn);
+    };
     const run =
       storeSql === null
         ? cycle()
