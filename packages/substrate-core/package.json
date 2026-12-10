@@ -1,6 +1,6 @@
 {
   "name": "@mnmal-ai/substrate-core",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "private": true,
   "description": "Substrate engine core: registry, resolver dispatch, plugin loader, sweep runtime.",
   "license": "Apache-2.0",
