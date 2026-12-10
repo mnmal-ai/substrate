@@ -238,23 +238,26 @@ describe.skipIf(!hasOpenssl())('createH2Fetch', () => {
       { stdio: ['ignore', 'pipe', 'pipe'] }
     );
     let out = '';
+    // Timed from the child's answer, so Node's startup under load is not counted.
+    let answered = Number.NaN;
     child.stdout.on('data', (d: Buffer) => {
       out += d.toString();
+      if (Number.isNaN(answered)) answered = performance.now();
     });
-    const t0 = performance.now();
     const code = await new Promise<number | null>((resolve) => {
       const kill = setTimeout(() => {
         child.kill('SIGKILL');
         resolve(null);
       }, 5000);
-      child.on('exit', (c) => {
+      // 'close', not 'exit': stdout can still hold the answer when 'exit' fires.
+      child.on('close', (c) => {
         clearTimeout(kill);
         resolve(c);
       });
     });
     expect(out.trim()).toBe('status 200');
     expect(code).toBe(0);
-    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(performance.now() - answered).toBeLessThan(2000);
   });
 
   it('rejects, not hangs, when the server drops the connection before responding', async () => {

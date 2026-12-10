@@ -14,8 +14,8 @@
  * so it runs whatever toolchain the repo is on — including a drifted one.
  *
  * `--fix` rewrites what it finds in place, before checking: catalog entries,
- * pnpm (packageManager + mise), engines.node, the Biome schema and Actions
- * pins. Edits are textual, so formatting survives. It never adds a field a
+ * pnpm (packageManager, mise and pnpm/action-setup's `version`), engines.node,
+ * the Biome schema and Actions pins. Edits are textual, so formatting survives. It never adds a field a
  * repo does not have. Run `pnpm install` afterwards when the catalog moved.
  *
  * Exit 0 when aligned, or when drift is found without --strict (warn mode);
@@ -37,6 +37,30 @@ const fleet = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'toolchain.json'), 'utf8')
 );
 const read = (p) => (existsSync(join(root, p)) ? readFileSync(join(root, p), 'utf8') : null);
+
+/**
+ * The `version:` lines of pnpm/action-setup steps: inline (`with: { version: X }`) or as a
+ * block, anywhere in the step below its `uses:` line. A step without one reads packageManager.
+ * @param {string[]} lines
+ * @returns {Array<{ line: number; version: string }>}
+ */
+const actionSetupPins = (lines) => {
+  const pins = [];
+  lines.forEach((text, i) => {
+    const col = text.search(/uses:\s*pnpm\/action-setup@/);
+    if (col < 0) return;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (lines[j].trim() === '') continue;
+      if (lines[j].search(/\S/) < col) break;
+      const m = /\bversion:\s*["']?([^\s"',}]+)/.exec(lines[j]);
+      if (m) {
+        pins.push({ line: j, version: m[1] });
+        break;
+      }
+    }
+  });
+  return pins;
+};
 
 /** Files `--fix` rewrote, for the report. */
 const fixed = [];
@@ -76,15 +100,22 @@ if (fix) {
   const wfDir = join(root, '.github/workflows');
   if (existsSync(wfDir)) {
     for (const f of readdirSync(wfDir).filter((x) => /\.ya?ml$/.test(x))) {
-      rewrite(join('.github/workflows', f), (t) =>
-        t.replace(
-          /(uses:\s*)([\w./-]+)@([0-9a-f]{40})(\s*#\s*)v[\d.]+/g,
-          (whole, pre, action, _sha, gap) => {
-            const want = fleet.actions?.[action];
-            return want === undefined ? whole : `${pre}${action}@${want.sha}${gap}${want.version}`;
-          }
-        )
-      );
+      rewrite(join('.github/workflows', f), (t) => {
+        const lines = t
+          .replace(
+            /(uses:\s*)([\w./-]+)@([0-9a-f]{40})(\s*#\s*)v[\d.]+/g,
+            (whole, pre, action, _sha, gap) => {
+              const want = fleet.actions?.[action];
+              return want === undefined
+                ? whole
+                : `${pre}${action}@${want.sha}${gap}${want.version}`;
+            }
+          )
+          .split('\n');
+        for (const { line } of actionSetupPins(lines))
+          lines[line] = lines[line].replace(/(\bversion:\s*["']?)[^\s"',}]+/, `$1${fleet.pnpm}`);
+        return lines.join('\n');
+      });
     }
   }
 }
@@ -144,6 +175,11 @@ if (existsSync(wf)) {
         `${want.version} ${want.sha.slice(0, 7)}`,
         `${version ?? '?'} ${sha.slice(0, 7)}`
       );
+    }
+    for (const { version } of actionSetupPins(text.split('\n'))) {
+      if (seen.has(`pnpm@${version}`)) continue;
+      seen.add(`pnpm@${version}`);
+      check(`action-setup pnpm (${f})`, fleet.pnpm, version);
     }
   }
 }
