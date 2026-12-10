@@ -67,7 +67,7 @@ import { withPgAdvisoryLock } from './advisory-lock.js';
 import type { DiskGuard } from './disk-guard.js';
 import { NamespaceMismatch, queryTimeoutError, ReservedField } from './errors.js';
 import { detectLayout, ident, type StorageLayout } from './layout.js';
-import { UnsupportedStoreLayoutError } from './migrate.js';
+import { generatedIdentifier, UnsupportedStoreLayoutError } from './migrate.js';
 import type { FieldDefLookup, TypeDefLookup } from './pg-dataset-context.js';
 import { type PgContext, uniqueViolation } from './pg-dataset-context.js';
 import {
@@ -751,9 +751,10 @@ export class PgDataset implements Dataset {
    * across ALL namespaces (the table is substrate-shared). Called by the sweep
    * loop. Returns the number of rows deleted.
    *
-   * Each type table is swept in one pass, a window of {@link purgeBatch} ids
-   * per statement in id order, and a swept row leaves `row_ids` in the same
-   * statement, its short id cascading.
+   * Each statement takes up to {@link purgeBatch} rows, and a swept row leaves
+   * `row_ids` in the same statement, its short id cascading. A table whose
+   * tombstone index is built is read through it, so the cost follows the
+   * expired rows; any other table is walked once in id order.
    */
   async purgeTombstonedRows(opts: { olderThan: Date }): Promise<{ deleted: number }> {
     const sql = this.#sql;
@@ -762,15 +763,22 @@ export class PgDataset implements Dataset {
       SELECT namespace, type, table_name FROM substrate_type_tables`;
     for (const t of tables) {
       const table = sql.unsafe(ident(t.table_name));
-      // Walk the primary key a window at a time: deleted_at has no index, so a
-      // filtered LIMIT would rescan the table from its start on every batch.
+      const [index] = await sql<Array<{ valid: boolean }>>`
+        SELECT indisvalid AS valid FROM pg_index
+        WHERE indexrelid = to_regclass(${generatedIdentifier(t.namespace, t.type, 'deleted_at', 'base')})`;
+      const indexed = index?.valid === true;
+      // Without the index a filtered LIMIT would rescan the table from its start
+      // on every batch, so the walk takes the next window of ids instead.
       let last = '';
       for (;;) {
+        const window = indexed
+          ? sql`SELECT id FROM ${table}
+                WHERE deleted_at IS NOT NULL AND deleted_at < ${opts.olderThan}
+                ORDER BY deleted_at LIMIT ${purgeBatch.size}`
+          : sql`SELECT id FROM ${table} WHERE id > ${last} ORDER BY id LIMIT ${purgeBatch.size}`;
         // The predicate is on the DELETE itself, so a row restored meanwhile stays.
         const [row] = await sql<Array<{ n: number; scanned: number; last: string | null }>>`
-          WITH w AS (
-            SELECT id FROM ${table} WHERE id > ${last} ORDER BY id LIMIT ${purgeBatch.size}
-          ), d AS (
+          WITH w AS (${window}), d AS (
             DELETE FROM ${table}
             WHERE id IN (SELECT id FROM w)
               AND deleted_at IS NOT NULL AND deleted_at < ${opts.olderThan}

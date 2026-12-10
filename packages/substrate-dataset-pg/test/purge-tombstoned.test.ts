@@ -2,9 +2,10 @@
  * The sweep's retention purge: only tombstones older than the horizon go,
  * across every namespace; live rows and fresh tombstones stay.
  */
+import { DEFAULT_ORDERED_BY } from '@mnmal-ai/substrate-types';
 import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { PgDataset, PgEdgesStore, runMigrations } from '../src/index.js';
+import { PgDataset, PgEdgesStore, reconcileTypeIndexes, runMigrations } from '../src/index.js';
 import { purgeBatch } from '../src/pg-dataset.js';
 import { relationOf, rowsWhere, truncateRows } from './_layout.js';
 
@@ -128,6 +129,43 @@ describe.skipIf(!POSTGRES_URL)('purgeTombstonedRows in batches', () => {
     expect(left.map((r) => r.id)).toEqual(['c', 'e', 'h']);
     const [reg] = await sql`
       SELECT count(*)::int AS n FROM row_ids WHERE namespace = 'ns_batch' AND type = 'T'`;
+    expect(reg?.n).toBe(3);
+  });
+
+  it('reads through the tombstone index once it is built, so statements follow the expired rows', async () => {
+    purgeBatch.size = 2;
+    const ds = new PgDataset({ namespace: 'ns_indexed', sql });
+    await ds.write(
+      'T',
+      ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((id) => ({ id }))
+    );
+    await reconcileTypeIndexes(sql, {
+      namespace: 'ns_indexed',
+      type: 'T',
+      fields: {},
+      indexes: [],
+      orderedBy: DEFAULT_ORDERED_BY
+    });
+    const table = await relationOf(sql, 'ns_indexed', 'T');
+    const olderThan = new Date(Date.now() + DAY_MS);
+    const statements = () => deletes.filter((q) => q.includes(`DELETE FROM ${table}`)).length;
+
+    deletes.length = 0;
+    expect(await ds.purgeTombstonedRows({ olderThan })).toEqual({ deleted: 0 });
+    // Nothing expired: one statement, however many rows the table holds.
+    expect(statements()).toBe(1);
+
+    await ds.tombstone('T', ['a', 'd', 'f', 'g', 'h']);
+    deletes.length = 0;
+    expect(await ds.purgeTombstonedRows({ olderThan })).toEqual({ deleted: 5 });
+    // Five expired rows two at a time: (2) (2) (1), and the short batch ends the pass.
+    expect(statements()).toBe(3);
+    const left = await sql.unsafe(
+      `SELECT id FROM ${await rowsWhere(sql, 'ns_indexed', 'T')} true ORDER BY id`
+    );
+    expect(left.map((r) => r.id)).toEqual(['b', 'c', 'e']);
+    const [reg] = await sql`
+      SELECT count(*)::int AS n FROM row_ids WHERE namespace = 'ns_indexed' AND type = 'T'`;
     expect(reg?.n).toBe(3);
   });
 });
