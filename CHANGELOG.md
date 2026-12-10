@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Changed
+
+- **The fleet toolchain moves to Biome 2.6.8, vitest ^5.1.1, tsdown ^0.23.7 and `@types/node` ^26.6.6,** up from 2.6.4, ^5.0.3, ^0.23.0 and ^26.6.4. `@mnmal-ai/substrate-config`'s `toolchain.json` names the new versions, so `substrate-toolchain-check` reports a repo on the old ones as drift, and `--fix` moves its catalog and Biome `$schema` to them. pnpm and Node are unchanged.
+
 ## 1.2.2 (2026-12-10)
 
 ### Changed

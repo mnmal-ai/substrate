@@ -4,14 +4,14 @@
     "engines": ">=26.15.0"
   },
   "pnpm": "12.28.0",
-  "biomeSchema": "2.6.4",
+  "biomeSchema": "2.6.8",
   "catalog": {
-    "@biomejs/biome": "2.6.4",
+    "@biomejs/biome": "2.6.8",
     "@modelcontextprotocol/sdk": "^1.32.0",
-    "@types/node": "^26.6.4",
-    "tsdown": "^0.23.0",
+    "@types/node": "^26.6.6",
+    "tsdown": "^0.23.7",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.3",
+    "vitest": "^5.1.1",
     "zod": "^4.6.7"
   },
   "actions": {
