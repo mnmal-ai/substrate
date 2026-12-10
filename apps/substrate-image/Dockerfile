@@ -39,7 +39,7 @@ RUN set -eux; \
 
 FROM node AS build
 WORKDIR /repo
-RUN npm install -g pnpm@12.14.0
+RUN npm install -g pnpm@12.28.0
 
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json tsconfig.bundle.json ./
 COPY packages packages

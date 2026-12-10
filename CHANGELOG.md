@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Changed
+
+- **The fleet toolchain moves to pnpm 12.28.0,** up from 12.16.1. `@mnmal-ai/substrate-config`'s `toolchain.json` now names 12.28.0, so `substrate-toolchain-check` reports a repo on 12.16.1 as drift, and `--fix` moves `packageManager` and `mise.toml` to 12.28.0. The container image builds with pnpm 12.28.0 too. Node is unchanged at 26.15.0 or newer.
+
 ## 1.2.1 (2026-12-09)
 
 ### Changed
