@@ -11,6 +11,7 @@ Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 ### Fixed
 
 - **`substrate-toolchain-check` reads the pnpm version a `pnpm/action-setup` step pins,** given inline (`with: { version: X }`) or as a block. It reports it as `action-setup pnpm (<workflow>)`, and `--fix` rewrites it to the fleet version. Before, a repo that set pnpm only there passed the check while CI installed another pnpm. A step that pins no version still reads `packageManager` and is not checked.
+- **The tombstone purge reads a type's tombstone index instead of walking its whole table.** Each sweep cycle used to read every row of every type table in id order, whether or not anything was deleted. Now the cost follows the expired rows: on a 2M-row table, a cycle with nothing to purge went from about 20 s to 3 ms, and purging 20,000 rows from about 36 s to under 0.5 s. A table whose index is not built yet is still walked once.
 
 ## 1.2.2 (2026-12-10)
 
