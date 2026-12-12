@@ -92,7 +92,7 @@ function fieldType(f: FieldShape, ns: string): string {
   return `${t}${f.nullable ? '?' : ''}${tags.length > 0 ? ` [${tags.join(', ')}]` : ''}`;
 }
 
-const AUTO_CRUD = /^(get|create|update|delete)(.+)$/;
+const AUTO_CRUD = /^(updateMany|deleteMany|get|create|update|delete)(.+)$/;
 
 export function schemaOverview(
   federated: Record<string, NamespaceSchema>
@@ -144,7 +144,7 @@ export const OVERVIEW_LEGEND =
   'Each type is `field: type` pairs. `a|b` is an enum, `?` nullable, `T[]` a list, `→Type` a reference ' +
   '(`→ns/Type` across namespaces). No field needs an index to filter; json filters by path only, and ' +
   'only non-json scalars sort. [readonly] ' +
-  'fields are server-set. Generated get/create/update/delete<Type> mutations are not listed; `mutations` ' +
+  'fields are server-set. Generated get/create/update/delete/updateMany/deleteMany<Type> mutations are not listed; `mutations` ' +
   "holds the rest. For a type's exact write contract call `schema` with `namespace` and `type`.";
 
 /** Appended to the overview legend. */
@@ -154,8 +154,18 @@ const WALK_LEGEND =
 
 export const overviewLegend = OVERVIEW_LEGEND + WALK_LEGEND;
 
-/** Past this, the instructions carry only type names; the full overview is one `schema` call away. */
+/** Past this, the instructions' index drops the actions and carries only names. */
 const INSTRUCTIONS_OVERVIEW_MAX = 12_000;
+
+/** The `query` options its tool description leaves out; rides in the no-args `schema` reply. */
+export const QUERY_OPTIONS = [
+  'Walk options: `quantifier`: "any" (default), "none", "all"; `pick`: { latest | max | min: field }.',
+  'An "any" walk binds `as: "L"`, read later as { "$ref": "L.price", "times": 1.25 } (`$.f` seed row, `_agg.<n>` aggregate; `times`/`plus` scale, `plus` on a date shifts ms).',
+  '`_agg`: count, avg/sum/min/max: field, latest: { by, value }; in `where` it compares: { "_agg": {...}, "gte": 3 }.',
+  'Params: `aggregate: { n: { sum: "price" } }`, per group with `groupBy: { day: { dateTrunc: [{ "lit": "day" }, "seenAt"] } }` or "customer.region" (out hop), `having`, `offset`.',
+  '`select: { m: { sub: ["_agg.x", "price"] } }` adds a value, sortable in `orderBy`.',
+  'An expression is a field name, a literal, { "lit": "text" } or { "fn": [args] }.'
+];
 
 const CONVENTIONS = [
   'Substrate holds typed records. Every query and mutate key is qualified: `<namespace>/<Type>` or `<namespace>/<mutation>`.',
@@ -207,7 +217,29 @@ function markPending(
   return { overview: marked, any };
 }
 
-/** The MCP `instructions` text: the conventions, then this server's types as of session start. */
+const INDEX_LEGEND =
+  "Types on this server at session start, one line per namespace. `Type{…}` names the type's actions; " +
+  'generated get/create/update/delete/updateMany/deleteMany<Type> mutations are not listed. For fields call `schema` with ' +
+  '`namespace` and `type` before you filter or write.';
+
+/** One line per namespace: its types, each with its actions when `withActions`, then its custom mutations when `withMutations`. */
+function typeIndex(
+  overview: Record<string, NamespaceOverview>,
+  withActions: boolean,
+  withMutations: boolean
+): string {
+  return Object.entries(overview)
+    .map(([ns, o]) => {
+      const types = Object.keys(o.types)
+        .map((t) => (withActions && o.actions?.[t] !== undefined ? `${t}{${o.actions[t]}}` : t))
+        .join(', ');
+      const mutations = withMutations && o.mutations !== undefined ? o.mutations.join(', ') : '';
+      return `${ns}: ${types}${mutations === '' ? '' : `; mutations: ${mutations}`}`;
+    })
+    .join('\n');
+}
+
+/** The MCP `instructions` text: the conventions, then this server's type, action and mutation names as of session start. */
 export function buildInstructions(
   source: Record<string, NamespaceOverview> | null,
   pending?: PendingWords | null
@@ -216,20 +248,12 @@ export function buildInstructions(
     return `${CONVENTIONS}\n\nThe type list was unavailable at session start; call \`schema\` with no arguments for it.`;
   }
   const { overview, any } = markPending(source, pending);
-  // The action index is the lean instructions' text; here each type line already names its actions.
-  const full = JSON.stringify(
-    Object.fromEntries(
-      Object.entries(overview).map(([ns, { actions: _actions, ...rest }]) => [ns, rest])
-    )
-  );
-  // Type names alone carry no marks, so the legend goes only with the full overview.
+  const full = typeIndex(overview, true, true);
+  // Type names alone carry no marks, so the legend goes only with the full index.
   const fits = full.length <= INSTRUCTIONS_OVERVIEW_MAX;
-  const body = fits
-    ? `${overviewLegend}\n${full}`
-    : `Type names only (the full overview is large; call \`schema\` with no arguments for fields):\n${JSON.stringify(
-        Object.fromEntries(Object.entries(overview).map(([ns, o]) => [ns, Object.keys(o.types)]))
-      )}`;
-  return `${CONVENTIONS}\n\nTypes on this server at session start:\n${body}${any && fits ? `\n${PENDING_LEGEND}` : ''}`;
+  return `${CONVENTIONS}\n\n${INDEX_LEGEND}\n${fits ? full : typeIndex(overview, false, true)}${
+    any && fits ? `\n${PENDING_LEGEND}` : ''
+  }`;
 }
 
 /** An expression catalogue, as the server's unscoped `GET /substrate/v1/schema` publishes it. */
@@ -300,18 +324,10 @@ export function buildLeanInstructions(
     Object.entries(source).filter(([ns]) => !ns.startsWith('_system'))
   );
   const { overview, any } = markPending(visible, pending);
-  const line = (ns: string, o: NamespaceOverview, withActions: boolean) =>
-    `${ns}: ${Object.keys(o.types)
-      .map((t) => (withActions && o.actions?.[t] !== undefined ? `${t}{${o.actions[t]}}` : t))
-      .join(', ')}`;
-  const index = (withActions: boolean) =>
-    Object.entries(overview)
-      .map(([ns, o]) => line(ns, o, withActions))
-      .join('\n');
-  const full = index(true);
+  const full = typeIndex(overview, true, false);
   // Type names alone carry no marks, so the legend goes only with the full index.
   const fits = full.length <= INSTRUCTIONS_OVERVIEW_MAX;
   return `${LEAN_CONVENTIONS}\n\nTypes and actions at session start:\n${
-    fits ? full : index(false)
+    fits ? full : typeIndex(overview, false, false)
   }${any && fits ? `\n${PENDING_LEGEND}` : ''}`;
 }

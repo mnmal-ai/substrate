@@ -134,6 +134,9 @@ describe('substrate-mcp tool handlers', () => {
     };
     expect(parsed.legend).toContain('field: type');
     expect(typeof parsed.overview.default?.types.Todo).toBe('string');
+    expect((parsed as unknown as { queryOptions: string[] }).queryOptions.join(' ')).toContain(
+      '`groupBy:'
+    );
     const lines = (parsed as unknown as { expressions: string[] }).expressions;
     expect(lines).toContain(
       'dateTrunc(unit, date) → date: Truncate a date (UTC) to a unit given as a lit.'

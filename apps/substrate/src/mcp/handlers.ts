@@ -21,6 +21,7 @@ import {
   LOCAL_EXPRESSIONS_NOTE,
   localExpressions,
   overviewLegend,
+  QUERY_OPTIONS,
   schemaOverview,
   serverExpressions
 } from './schema-overview.js';
@@ -143,6 +144,7 @@ export function createSchemaHandler(
         return okResult({
           legend: overviewLegend,
           overview: schemaOverview(federated),
+          queryOptions: QUERY_OPTIONS,
           expressions: expressionLines(catalogue ?? localExpressions),
           ...(catalogue === undefined ? { expressionsNote: LOCAL_EXPRESSIONS_NOTE } : {})
         });

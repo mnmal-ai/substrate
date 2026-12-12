@@ -21,7 +21,7 @@ import {
 import { errorResult, getSubstrate, okResult, type ToolResult, toMessage } from './http.js';
 
 const WALK_DESCRIPTION =
-  ' Walks: `_walk: { in: "ns/Type.field" }` follows a reference backwards (overview: `←Type.field`), `out: "field"` forwards (may cross into a namespace you can read; `in` names it); it filters in `where`, nests rows in `fields`, aggregates in `fields._agg`. E.g. orders with an item over 50, with item count: { "shop/Order": { "params": { "where": { "_walk": { "in": "shop/Item.order", "where": { "price": { "gt": 50 } } } } }, "fields": { "_agg": { "items": { "in": "shop/Item.order", "count": true } } } } }. `quantifier`: "any" (default), "none", "all"; `pick`: { latest | max | min: field }. An "any" walk binds `as: "L"`, read later as { "$ref": "L.price", "times": 1.25 } (`$.f` seed row, `_agg.<n>` aggregate; `times`/`plus` scale, `plus` on a date shifts ms). `_agg`: count, avg/sum/min/max: field, latest: { by, value }; in `where` it compares: { "_agg": {...}, "gte": 3 }. Params: `count: true`; `aggregate: { n: { sum: "price" } }`, per group with `groupBy: { day: { dateTrunc: [{ "lit": "day" }, "seenAt"] } }` or "customer.region" (out hop), `having`, `offset`; `select: { m: { sub: ["_agg.x", "price"] } }` adds a value, sortable in `orderBy`. An expression is a field name, a literal, { "lit": "text" } or { "fn": [args] }. Walks are query-only.';
+  ' `count: true` in params counts. Walks: `_walk: { in: "ns/Type.field" }` follows a reference backwards, `out: "field"` forwards; it filters in `where`, nests rows in `fields`, aggregates in `fields._agg`. E.g. orders with an item over 50, with item count: { "shop/Order": { "params": { "where": { "_walk": { "in": "shop/Item.order", "where": { "price": { "gt": 50 } } } } }, "fields": { "_agg": { "items": { "in": "shop/Item.order", "count": true } } } } }. Walks are query-only. Grouping, other aggregates, computed values and walk options: `schema` with no arguments, under `queryOptions`.';
 
 /** One tool: its name, what the client is told of it, and its handler. */
 export interface ToolEntry {
@@ -43,7 +43,7 @@ export function toolTable(endpoint: string): ToolEntry[] {
       name: 'schema',
       config: {
         description:
-          "Schema lookup. No args: every namespace's types as `field: type` lines. `namespace`: one namespace. `namespace` + `type`: that type's write contract ({ fields, mutations }); read it before a create/update, since undeclared fields are refused (`unknown_field`). Compact answers name generated CRUD instead of repeating fields; `mutationRefs` explains. `full: true` with no namespace: the whole federated schema plus the expression catalogue (large).",
+          "Schema lookup. No args: every namespace's types as `field: type` lines, with the `query` options and expression functions. `namespace`: one namespace. `namespace` + `type`: that type's write contract ({ fields, mutations }); read it before a create/update, since undeclared fields are refused (`unknown_field`). Compact answers name generated CRUD instead of repeating fields; `mutationRefs` explains. `full: true` with no namespace: the whole federated schema plus the expression catalogue (large).",
         inputSchema: {
           namespace: z.string().min(1).optional().describe('e.g. "notes"'),
           type: z.string().min(1).optional().describe('e.g. "Todo"; needs `namespace`'),
@@ -62,7 +62,7 @@ export function toolTable(endpoint: string): ToolEntry[] {
       name: 'query',
       config: {
         description:
-          'Query. payload maps <ns>/<Type> keys (any namespaces) to { params, fields }; `schema` lists expression functions.' +
+          'Query. payload maps <ns>/<Type> keys (any namespaces) to { params, fields }.' +
           WALK_DESCRIPTION,
         inputSchema: frameInputSchema(
           'Query frame. Example: { "default/Todo": { "params": { "limit": 20 }, ' +
