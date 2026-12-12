@@ -154,8 +154,8 @@ describe('action names in the overview', () => {
     const text = buildInstructions(overview, {
       work: { Todo: ['reopen'], Note: ['pin'] }
     });
-    expect(text).toContain('actions: close, defer, reopen*');
-    expect(text).toContain('actions: pin*');
+    expect(text).toMatch(/Todo\{close[^}]*, reopen\*\}/);
+    expect(text).toContain('Note{pin*}');
     expect(text).toContain('* yours, pending');
     expect(buildInstructions(overview)).not.toContain('* yours, pending');
   });

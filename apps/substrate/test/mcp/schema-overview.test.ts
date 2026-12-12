@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildInstructions,
   overviewLegend,
+  QUERY_OPTIONS,
   schemaOverview
 } from '../../src/mcp/schema-overview.js';
 import { createMcpServer } from '../../src/mcp/server.js';
@@ -53,7 +54,6 @@ describe('walk discoverability', () => {
   it('overview renders inbound refs and the walk legend line', () => {
     expect(schemaOverview(walkSchema).shop?.types.Order).toBe('←Item.order');
     expect(overviewLegend).toContain('`←Type.field`');
-    expect(buildInstructions(schemaOverview(walkSchema))).toContain('_walk');
   });
 
   it('teaches walks in the query tool', async () => {
@@ -66,9 +66,11 @@ describe('walk discoverability', () => {
       await client.close();
       return q?.description ?? '';
     };
-    const text = await descriptionOf();
-    expect(text).toContain('shop/Item.order');
-    // Every walk construct is discoverable from the tool text.
+    const description = await descriptionOf();
+    expect(description).toContain('shop/Item.order');
+    expect(description).toContain('`queryOptions`');
+    // Every walk construct is in the tool text or in the options it points at.
+    const text = description + QUERY_OPTIONS.join(' ');
     for (const term of [
       '`count: true`',
       '`aggregate:',
@@ -128,23 +130,11 @@ describe('schemaOverview against injected text', () => {
 });
 
 describe('buildInstructions', () => {
-  it('carries the conventions and the overview', () => {
+  it('carries the conventions and type names, never fields', () => {
     const text = buildInstructions(schemaOverview(federated));
     expect(text).toContain('params.where');
-    expect(text).toContain('"Note":"title: string');
-  });
-
-  it('falls back to type names when the overview is large', () => {
-    const big = {
-      ns: {
-        types: Object.fromEntries(
-          Array.from({ length: 400 }, (_, i) => [`T${i}`, 'x: string, '.repeat(5)])
-        )
-      }
-    };
-    const text = buildInstructions(big);
-    expect(text).toContain('Type names only');
-    expect(text.length).toBeLessThan(12_000);
+    expect(text).toMatch(/\bNote\b/);
+    expect(text).not.toContain('title: string');
   });
 
   it('says how to get the types when the server was unreachable', () => {
