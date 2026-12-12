@@ -213,7 +213,15 @@ describe('substrate-mcp tool handlers', () => {
     const scopedType = parseToolText(
       await createSchemaHandler(TEST_ENDPOINT)({ namespace: 'default', type: 'Todo' })
     );
-    for (const r of [scopedNs, scopedType]) {
+    expect(
+      typeof (scopedNs as { overview: Record<string, { types: Record<string, string> }> }).overview
+        .default?.types.Todo
+    ).toBe('string');
+    const wholeNs = parseToolText(
+      await createSchemaHandler(TEST_ENDPOINT)({ namespace: 'default', shape: 'full' })
+    ) as { types: Record<string, { fields?: unknown }> };
+    expect(typeof wholeNs.types.Todo?.fields).toBe('object');
+    for (const r of [scopedNs, scopedType, wholeNs]) {
       expect(r).not.toHaveProperty('expressions');
       expect(r).not.toHaveProperty('$expressions');
     }
