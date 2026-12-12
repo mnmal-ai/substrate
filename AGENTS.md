@@ -30,3 +30,5 @@ Postgres suites skip without `POSTGRES_URL`. When it is set, they refuse any dat
 ## Releases
 
 Bump versions on a `release/vX.Y.Z` branch. Merging it to `main` publishes through `publish.yml` behind the protected `release` environment, then tags. Never tag or publish by hand. A prerelease goes to npm's `next` tag. A stable version goes to `latest`, and `next` moves to it too unless `next` already names a later version line.
+
+`rollbackFloor` in `apps/substrate/package.json` is the oldest release that may run on this release's data. Raise it to the release being cut when that release writes anything an older build would lose or destroy, and say so in its notes.
