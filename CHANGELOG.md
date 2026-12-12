@@ -2,6 +2,22 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.3.1 (2026-12-12)
+
+### Added
+
+- **`rollbackFloor` in `@mnmal-ai/substrate`'s `package.json` names the oldest release that may run on this release's data.** It is `1.0.0-beta.24` here. An upgrade script reads it to refuse a rollback target older than that; `docs/operator-decisions.md` describes it. The package now exports `./package.json` so the field can be read with `require`.
+
+### Changed
+
+- **The MCP session instructions carry type, action and mutation names, not fields.** They used to list every type's fields, which on a 20-type store came to about 9,700 characters; the same store now sends about 2,700. For fields, call `schema` with `namespace`, or with `namespace` and `type`.
+- **The `query` tool description is about half as long.** It keeps `count: true`, walks and one worked example. Grouping, the other aggregates, computed values and walk options are in the no-argument `schema` reply under `queryOptions`.
+- **`schema` with only `namespace` answers with one `field: type` line per type,** the same form as the no-argument overview. On one store the reply went from about 41,000 characters to 6,000. `shape: "full"` returns the whole namespace schema, which is what the bare call returned before. Only the MCP tool changes; the HTTP route and `s.schema()` in a `run` script answer as before.
+
+### Fixed
+
+- **The MCP session instructions stay under 4,000 characters while the type names fit.** Agent harnesses clip a server's instructions at about that length. The type index used to drop its actions only once the index alone passed 12,000 characters, so a larger store's text was cut mid-line by the client. The whole text is now measured, and the index falls back to type names before it would pass 4,000.
+
 ## 1.3.0 (2026-12-10)
 
 ### Added
