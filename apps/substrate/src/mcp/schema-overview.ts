@@ -154,8 +154,8 @@ const WALK_LEGEND =
 
 export const overviewLegend = OVERVIEW_LEGEND + WALK_LEGEND;
 
-/** Past this, the instructions' index drops the actions and carries only names. */
-const INSTRUCTIONS_OVERVIEW_MAX = 12_000;
+/** Clients clip a server's instructions near here; text past it drops the index's actions and carries only names. */
+const INSTRUCTIONS_MAX = 4_000;
 
 /** The `query` options its tool description leaves out; rides in the no-args `schema` reply. */
 export const QUERY_OPTIONS = [
@@ -248,12 +248,21 @@ export function buildInstructions(
     return `${CONVENTIONS}\n\nThe type list was unavailable at session start; call \`schema\` with no arguments for it.`;
   }
   const { overview, any } = markPending(source, pending);
-  const full = typeIndex(overview, true, true);
+  return withIndex(`${CONVENTIONS}\n\n${INDEX_LEGEND}`, overview, any, true);
+}
+
+/** `head`, then the index with actions if the whole text fits a client's cap, else type names alone. */
+function withIndex(
+  head: string,
+  overview: Record<string, NamespaceOverview>,
+  anyPending: boolean,
+  withMutations: boolean
+): string {
   // Type names alone carry no marks, so the legend goes only with the full index.
-  const fits = full.length <= INSTRUCTIONS_OVERVIEW_MAX;
-  return `${CONVENTIONS}\n\n${INDEX_LEGEND}\n${fits ? full : typeIndex(overview, false, true)}${
-    any && fits ? `\n${PENDING_LEGEND}` : ''
-  }`;
+  const full = `${head}\n${typeIndex(overview, true, withMutations)}${anyPending ? `\n${PENDING_LEGEND}` : ''}`;
+  return full.length <= INSTRUCTIONS_MAX
+    ? full
+    : `${head}\n${typeIndex(overview, false, withMutations)}`;
 }
 
 /** An expression catalogue, as the server's unscoped `GET /substrate/v1/schema` publishes it. */
@@ -324,10 +333,10 @@ export function buildLeanInstructions(
     Object.entries(source).filter(([ns]) => !ns.startsWith('_system'))
   );
   const { overview, any } = markPending(visible, pending);
-  const full = typeIndex(overview, true, false);
-  // Type names alone carry no marks, so the legend goes only with the full index.
-  const fits = full.length <= INSTRUCTIONS_OVERVIEW_MAX;
-  return `${LEAN_CONVENTIONS}\n\nTypes and actions at session start:\n${
-    fits ? full : typeIndex(overview, false, false)
-  }${any && fits ? `\n${PENDING_LEGEND}` : ''}`;
+  return withIndex(
+    `${LEAN_CONVENTIONS}\n\nTypes and actions at session start:`,
+    overview,
+    any,
+    false
+  );
 }

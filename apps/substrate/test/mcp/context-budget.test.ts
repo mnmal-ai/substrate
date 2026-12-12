@@ -72,6 +72,23 @@ describe('MCP context budget', () => {
     expect((await listTools('core')).map((t) => t.name)).not.toContain('act');
   });
 
+  it('drops actions before the index would pass a client cap', () => {
+    // Claude Code clips a server's instructions near 4,100 characters and OMP at 4,000.
+    const names = Array.from({ length: 60 }, (_, i) => `Type${i}`);
+    const overview = {
+      ns: {
+        types: Object.fromEntries(names.map((t) => [t, 'x: string'])),
+        actions: Object.fromEntries(names.map((t) => [t, 'close(resolution?), defer(revisitWhen)']))
+      }
+    };
+    const text = buildInstructions(overview);
+    expect(text.length).toBeLessThanOrEqual(4000);
+    expect(text).toContain('Type59');
+    expect(text).not.toContain('Type59{');
+    const few = { ns: { types: { A: 'x: string' }, actions: { A: 'close(resolution?)' } } };
+    expect(buildInstructions(few)).toContain('A{close(resolution?)}');
+  });
+
   it('keeps the facts an agent needs to form a valid call', async () => {
     const tools = await listTools();
     const text = (name: string) => JSON.stringify(tools.find((t) => t.name === name));
