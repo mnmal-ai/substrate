@@ -9,7 +9,12 @@ import type { TuiDeps } from '../src/deps.js';
 import { fakeAdmin, noAdmin, noDash } from './_fakes.js';
 
 const until = (assert: () => void) => vi.waitFor(assert, { timeout: 2000, interval: 20 });
-const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
+/** Waits at least `ms` by the wall clock; a timer alone can fire a millisecond early. */
+const tick = async (ms = 40) => {
+  const end = Date.now() + ms;
+  do await new Promise((r) => setTimeout(r, Math.max(1, end - Date.now())));
+  while (Date.now() < end);
+};
 const ENTER = '\r';
 const ESC = '\u001B';
 const DOWN = '\u001B[B';
