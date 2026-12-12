@@ -169,12 +169,22 @@ export function createSchemaHandler(
     }
     if (ns !== undefined && ns !== '') {
       if (type !== undefined && type !== '') {
-        // `shape` is only meaningful on the type route; the namespace route
-        // would silently ignore it.
         const q = shape !== undefined && shape !== '' ? `?shape=${encodeURIComponent(shape)}` : '';
         path = `/substrate/v1/schema/${encodeURIComponent(ns)}/${encodeURIComponent(type)}${q}`;
       } else {
         path = `/substrate/v1/schema/${encodeURIComponent(ns)}`;
+        // One namespace answers with the overview's `field: type` lines unless the whole schema is asked for.
+        if (shape !== 'full') {
+          try {
+            const schema = await getSubstrate<Parameters<typeof schemaOverview>[0][string]>(
+              endpoint,
+              path
+            );
+            return okResult({ legend: overviewLegend, overview: schemaOverview({ [ns]: schema }) });
+          } catch (err) {
+            return errorResult(toMessage(err));
+          }
+        }
       }
     }
     try {

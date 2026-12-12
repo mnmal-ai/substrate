@@ -43,7 +43,7 @@ export function toolTable(endpoint: string): ToolEntry[] {
       name: 'schema',
       config: {
         description:
-          "Schema lookup. No args: every namespace's types as `field: type` lines, with the `query` options and expression functions. `namespace`: one namespace. `namespace` + `type`: that type's write contract ({ fields, mutations }); read it before a create/update, since undeclared fields are refused (`unknown_field`). Compact answers name generated CRUD instead of repeating fields; `mutationRefs` explains. `full: true` with no namespace: the whole federated schema plus the expression catalogue (large).",
+          "Schema lookup. No args: every namespace's types as `field: type` lines, with the `query` options and expression functions. `namespace`: that namespace's lines (`shape: \"full\"`: its whole schema). `namespace` + `type`: that type's write contract ({ fields, mutations }); read it before a create/update, since undeclared fields are refused (`unknown_field`). Compact answers name generated CRUD instead of repeating fields; `mutationRefs` explains. `full: true` with no namespace: the whole federated schema plus the expression catalogue (large).",
         inputSchema: {
           namespace: z.string().min(1).optional().describe('e.g. "notes"'),
           type: z.string().min(1).optional().describe('e.g. "Todo"; needs `namespace`'),
