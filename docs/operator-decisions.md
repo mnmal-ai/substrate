@@ -16,6 +16,20 @@ The step-by-step upgrade is in [Upgrading to per-type tables](upgrading-to-type-
 
 **Later:** within this release, rolling restarts are fine. The rule applies again whenever release notes say so.
 
+### Rolling back: `rollbackFloor`
+
+**What you choose:** whether a failed upgrade may put the previous release back.
+
+**The default:** nothing rolls back for you. The published `package.json` of `@mnmal-ai/substrate` carries `rollbackFloor`, the oldest release that may run on a store this release has run on. Read it from the release you are upgrading **to**:
+
+```bash
+node -p "require('@mnmal-ai/substrate/package.json').rollbackFloor"
+```
+
+If the release you would go back to is older than that, do not start it on this store: restore the dump you took before the upgrade, or roll forward.
+
+**What it covers:** changes to stored data that a schema comparison cannot see, such as rows an older build deletes because it cannot read them. It says nothing about the schema. A release that also ran a migration needs your own before-and-after check, whatever the floor says.
+
 ### Moving an old-layout store: `migrate-store`
 
 **What you choose:** when and how to move a store on the `legacy` or `partitioned` layout. This release refuses such a store at boot with `UnsupportedStoreLayoutError`, before changing anything, so you cannot skip this step.
