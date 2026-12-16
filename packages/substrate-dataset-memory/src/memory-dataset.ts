@@ -79,7 +79,7 @@ import {
   ResolverFrameError
 } from '@mnmal-ai/substrate-types';
 import { NamespaceMismatch, ReservedField } from './errors.js';
-import { MemoryShortIdStore, type ShortIdBucketSnapshot } from './memory-short-id-store.js';
+import { MemoryShortIdStore } from './memory-short-id-store.js';
 import { uuidv7 } from './uuidv7.js';
 
 export interface MemoryDatasetOptions {
@@ -208,7 +208,7 @@ export class MemoryDataset implements Dataset {
   // context only: a nested `withTransaction` there flattens into it (G1;
   // savepoints are out of scope), while a concurrent request's call waits.
   readonly #txContext = new AsyncLocalStorage<true>();
-  // One transaction at a time: the snapshot and the undo logs below belong to it.
+  // One transaction at a time: the undo log below belongs to it.
   readonly #txLock = createKeyedMutex();
   /**
    * See `Dataset.serialTransactions`: true inside this dataset's transaction,
@@ -218,17 +218,11 @@ export class MemoryDataset implements Dataset {
     return this.#txContext.getStore() === true;
   }
 
-  // Undo log for shortId bindings made inside the outermost tx. Non-null
-  // while a tx is open; rows pushed by bindShortId; replayed through
-  // MemoryShortIdStore._unbind on rollback. Counter advances are NOT logged —
-  // burned shortIds stay burned (pg SEQUENCE semantics).
-  #shortIdUndo: Array<{ type: string; shortId: number; rowId: string; rebind?: true }> | null =
-    null;
-
-  // Undo log for entire bucket drops made inside a tx (dropType / dropNamespace).
-  // Each entry captures the pre-drop snapshot so rollback can restore it.
-  // Non-null while a tx is open; null otherwise.
-  #shortIdDropUndo: Array<{ type: string; snapshot: ShortIdBucketSnapshot }> | null = null;
+  // Non-null while a tx is open: one step per change to the rows or the short-id
+  // bindings, run in reverse on rollback. Short-id counter advances are NOT
+  // logged — burned shortIds stay burned (pg SEQUENCE semantics).
+  // `private`, not `#`: a write must still work through a Proxy around the dataset.
+  private undo: Array<() => void> | null = null;
 
   constructor(options: MemoryDatasetOptions) {
     this.namespace = options.namespace;
@@ -254,8 +248,22 @@ export class MemoryDataset implements Dataset {
     if (!b) {
       b = new Map();
       this.store.set(type, b);
+      this.undo?.push(() => this.store.delete(type));
     }
     return b;
+  }
+
+  /**
+   * Stores `row` in bucket `b`, recording how to undo it. A stored row is always
+   * replaced, never changed in place: the undo log and earlier reads hold the old one.
+   */
+  private put(b: Map<Id, Row>, id: Id, row: Row): void {
+    const prior = b.get(id);
+    b.set(id, row);
+    this.undo?.push(() => {
+      if (prior === undefined) b.delete(id);
+      else b.set(id, prior);
+    });
   }
 
   async read(type: string, params: ReadParams): Promise<ReadResult> {
@@ -674,7 +682,7 @@ export class MemoryDataset implements Dataset {
     }
 
     this.assertUnique(type, staged);
-    for (const [id, landed] of staged) b.set(id, landed);
+    for (const [id, landed] of staged) this.put(b, id, landed);
     return { written: ids.length, ids, rows: merged };
   }
 
@@ -758,8 +766,7 @@ export class MemoryDataset implements Dataset {
       const row = b.get(id);
       if (!row) continue; // silent no-op for nonexistent
       if (row._deletedAt != null) continue; // terminal — preserve original
-      // Replaced, never changed in place: a row a read returned keeps its values.
-      b.set(id, { ...row, _deletedAt: now });
+      this.put(b, id, { ...row, _deletedAt: now });
       stampedIds.push(id);
     }
 
@@ -773,13 +780,17 @@ export class MemoryDataset implements Dataset {
     const removed: Id[] = [];
     for (const id of ids) {
       const row = b.get(id);
-      if (!b.delete(id)) continue;
+      if (row === undefined) continue;
+      b.delete(id);
+      this.undo?.push(() => b.set(id, row));
       removed.push(id);
       // The binding goes with the row, as pg's short_ids cascade drops it.
-      const shortId = row?.shortId;
+      const shortId = row.shortId;
       if (typeof shortId === 'number') {
         this.shortIds._unbind(this.namespace, type, shortId, String(id));
-        this.#shortIdUndo?.push({ type, shortId, rowId: String(id), rebind: true });
+        this.undo?.push(() => {
+          void this.shortIds.bind(this.namespace, type, shortId, String(id));
+        });
       }
     }
 
@@ -795,9 +806,10 @@ export class MemoryDataset implements Dataset {
     const shortIdSnapshot = this.shortIds._snapshotAndDeleteBucket(this.namespace, type);
     const shortIdsDeleted = shortIdSnapshot.entries.length;
 
-    // Inside an open tx, record the bucket snapshot so rollback can restore it.
-    // The row-level restore is handled by the snapshot in withTransaction.
-    this.#shortIdDropUndo?.push({ type, snapshot: shortIdSnapshot });
+    this.undo?.push(() => {
+      if (typeStore !== undefined) this.store.set(type, typeStore);
+      this.shortIds._restoreBucket(this.namespace, type, shortIdSnapshot);
+    });
 
     return { rowsDeleted, shortIdsDeleted };
   }
@@ -855,8 +867,7 @@ export class MemoryDataset implements Dataset {
       ...(prior?.seq !== undefined ? { seq: prior.seq } : {})
     };
     next._metadata = meta;
-    // The stored row is replaced, never changed in place: a row a read returned keeps its values.
-    b.set(id, next);
+    this.put(b, id, next);
     return {
       matched: true,
       row: withoutNullColumns(this.columnFieldNames(type), { ...next })
@@ -881,8 +892,7 @@ export class MemoryDataset implements Dataset {
     const seq = (row._metadata as RowMetadata | undefined)?.seq;
     const next: Row = { ...row, [fieldName]: value };
     this.assertUnique(ref.type, new Map([[ref.id, next]]));
-    // Replaced, never changed in place: a row a read returned keeps its values.
-    b.set(ref.id, next);
+    this.put(b, ref.id, next);
     if (fieldName === '_metadata' && (value != null || seq !== undefined)) {
       // A null clears the columns, as pg's UPDATE does, but not seq.
       const meta = withoutSeq(
@@ -898,22 +908,22 @@ export class MemoryDataset implements Dataset {
   }
 
   /**
-   * Snapshot-and-restore atomicity. Spec §5.3 / G1.
+   * All-or-nothing writes. Spec §5.3 / G1.
    *
    * All ops inside `fn` go through `this` — the memory dataset has a single
-   * `store` reference, so routing the tx view back to `this` is safe. On throw,
-   * we swap `store` back to the pre-tx snapshot.
+   * `store` reference, so routing the tx view back to `this` is safe. Each
+   * change records how to undo it; on throw those steps run in reverse, so a
+   * transaction costs what it touches, not the size of the store.
    *
-   * Row clone depth: two levels (buckets, then rows). A row's nested fields
-   * (e.g. `row.tags`) are NOT deep-cloned — callers that mutate nested
-   * structures inside a tx and then throw will observe stale references after
-   * rollback. G1 operates on flat rows.
+   * Undo puts back the row objects themselves: callers that mutate a row's
+   * nested fields (e.g. `row.tags`) inside a tx and then throw will observe the
+   * mutation after rollback. G1 operates on flat rows.
    */
   async withTransaction<T>(fn: (tx: Dataset) => Promise<T>): Promise<T> {
     if (this.#txContext.getStore() === true) {
       // Flatten: re-entered from a nested call; the outermost tx owns the
-      // snapshot and therefore the rollback point. A throw here propagates,
-      // which unwinds to the outer withTransaction and triggers its restore.
+      // undo log and therefore the rollback point. A throw here propagates,
+      // which unwinds to the outer withTransaction and triggers its rollback.
       return fn(this);
     }
     // shortcut: a write made outside any transaction while one is open is
@@ -923,48 +933,19 @@ export class MemoryDataset implements Dataset {
   }
 
   async #runTransaction<T>(fn: (tx: Dataset) => Promise<T>): Promise<T> {
-    const snapshot = new Map<string, Map<Id, Row>>();
-    for (const [type, bucket] of this.store.entries()) {
-      const cloned = new Map<Id, Row>();
-      for (const [id, r] of bucket.entries()) cloned.set(id, { ...r });
-      snapshot.set(type, cloned);
-    }
-
     const seqSnapshot = new Map(this.seqs);
-    const undoLog: Array<{ type: string; shortId: number; rowId: string; rebind?: true }> = [];
-    const dropUndoLog: Array<{ type: string; snapshot: ShortIdBucketSnapshot }> = [];
-    this.#shortIdUndo = undoLog;
-    this.#shortIdDropUndo = dropUndoLog;
+    const undo: Array<() => void> = [];
+    this.undo = undo;
     try {
       return await fn(this);
     } catch (err) {
-      this.store = snapshot;
+      // Closed first, so undoing records nothing.
+      this.undo = null;
+      for (const step of undo.reverse()) step();
       this.seqs = seqSnapshot;
-      // Replay the drop-undo log in reverse order. Each entry restores an
-      // entire bucket that was deleted by dropType/dropNamespace during the tx.
-      for (let i = dropUndoLog.length - 1; i >= 0; i--) {
-        const entry = dropUndoLog[i];
-        if (entry !== undefined) {
-          this.shortIds._restoreBucket(this.namespace, entry.type, entry.snapshot);
-        }
-      }
-      // Replay the short id undo log in reverse order. Each entry undoes one
-      // bind or one purge's unbind of a (type, shortId, rowId) triple.
-      // bucket.next is deliberately not reset — burned shortIds stay burned.
-      for (let i = undoLog.length - 1; i >= 0; i--) {
-        const entry = undoLog[i];
-        if (entry === undefined) continue;
-        // A purge's unbind is undone by binding again; a bind's by unbinding.
-        if (entry.rebind === true) {
-          await this.shortIds.bind(this.namespace, entry.type, entry.shortId, entry.rowId);
-        } else {
-          this.shortIds._unbind(this.namespace, entry.type, entry.shortId, entry.rowId);
-        }
-      }
       throw err;
     } finally {
-      this.#shortIdUndo = null;
-      this.#shortIdDropUndo = null;
+      this.undo = null;
     }
   }
 
@@ -979,15 +960,11 @@ export class MemoryDataset implements Dataset {
   async bindShortId(type: string, shortId: number, rowId: string): Promise<void> {
     // Keep-first, as pg: a row's short id never moves, and a no-op leaves nothing to undo.
     if (!(await this.shortIds.bind(this.namespace, type, shortId, rowId))) return;
+    this.undo?.push(() => this.shortIds._unbind(this.namespace, type, shortId, rowId));
     // shortId is stored on the row, so read() returns it without a per-row spread.
-    // The row is replaced, never changed in place: a row a read returned keeps its
-    // values. The withTransaction snapshot restores the store on a throw.
     const b = this.store.get(type);
     const row = b?.get(rowId);
-    if (b !== undefined && row !== undefined) b.set(rowId, { ...row, shortId });
-    // Inside an open tx, record the binding so rollback can undo it.
-    // Outside a tx (#shortIdUndo === null), binds persist unconditionally.
-    this.#shortIdUndo?.push({ type, shortId, rowId });
+    if (b !== undefined && row !== undefined) this.put(b, rowId, { ...row, shortId });
   }
 
   async resolveShortId(type: string, shortId: number): Promise<string | null> {

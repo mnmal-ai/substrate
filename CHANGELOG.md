@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Fixed
+
+- **A transaction on the in-memory store costs what it touches, not the size of the store.** Every mutation used to copy each row and each edge first, in case it had to roll back, so writes slowed as the store grew. It now records how to undo each change. Postgres stores are unaffected.
+
 ## 1.3.1 (2026-12-12)
 
 ### Added

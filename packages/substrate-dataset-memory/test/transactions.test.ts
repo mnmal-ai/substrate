@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MemoryDataset } from '../src/index.js';
 
 const mkDs = (namespace = 'test'): MemoryDataset => new MemoryDataset({ namespace });
@@ -239,5 +239,84 @@ describe('MemoryDataset.withTransaction', () => {
       // Counter still advanced — burned.
       expect(await ds.allocateShortId('Todo')).toBe(2);
     });
+  });
+});
+
+describe('MemoryDataset.withTransaction undo log', () => {
+  it('copies no row the transaction does not touch', async () => {
+    const ds = mkDs();
+    await ds.write(
+      'Todo',
+      Array.from({ length: 1000 }, (_, i) => ({ id: i, title: 'x' }))
+    );
+    const set = vi.spyOn(Map.prototype, 'set');
+    let calls: number;
+    try {
+      await ds.withTransaction(async () => {});
+      calls = set.mock.calls.length;
+    } finally {
+      set.mockRestore();
+    }
+    expect(calls).toBeLessThan(100);
+  });
+
+  it('undoes every kind of write to one type, in reverse', async () => {
+    const ds = mkDs();
+    await ds.write('Todo', [
+      { id: 'a', title: 'a' },
+      { id: 'b', title: 'b' },
+      { id: 'c', title: 'c' }
+    ]);
+    await ds.bindShortId('Todo', 1, 'a');
+    await ds.bindShortId('Todo', 2, 'b');
+    const all = async () => (await ds.read('Todo', { includeDeleted: true })).rows;
+    const before = structuredClone(await all());
+
+    await expect(
+      ds.withTransaction(async (tx) => {
+        await tx.write('Todo', [
+          { id: 'a', title: 'a2' },
+          { id: 'd', title: 'd' }
+        ]);
+        await tx.bindShortId('Todo', 3, 'd');
+        await tx.conditionalUpdate('Todo', 'b', {}, { title: 'b2' });
+        await tx.updateField({ type: 'Todo', id: 'c' }, 'title', 'c2');
+        await tx.tombstone('Todo', ['c']);
+        await tx.purge('Todo', ['a']);
+        await tx.write('Todo', [{ id: 'a', title: 'a3' }]);
+        await tx.bindShortId('Todo', 4, 'a');
+        await tx.dropType('Todo');
+        await tx.write('Todo', [{ id: 'b', title: 'b3' }]);
+        await tx.bindShortId('Todo', 5, 'b');
+        throw new Error('rollback');
+      })
+    ).rejects.toThrow('rollback');
+
+    expect(await all()).toEqual(before);
+    expect(await ds.resolveShortId('Todo', 1)).toBe('a');
+    expect(await ds.resolveShortId('Todo', 2)).toBe('b');
+    for (const burned of [3, 4, 5]) expect(await ds.resolveShortId('Todo', burned)).toBeNull();
+  });
+
+  it('accepts writes through a Proxy around the dataset', async () => {
+    const ds = mkDs();
+    const proxied = new Proxy(ds, {});
+    await proxied.write('Todo', [{ id: 1, title: 'a' }]);
+    await proxied.tombstone('Todo', [1]);
+    await proxied.purge('Todo', [1]);
+    await proxied.dropType('Todo');
+    expect((await ds.read('Todo', { includeDeleted: true })).rows).toEqual([]);
+  });
+
+  it('keeps a committed transaction when the next one rolls back', async () => {
+    const ds = mkDs();
+    await ds.withTransaction((tx) => tx.write('Todo', [{ id: 1, title: 'kept' }]));
+    await expect(
+      ds.withTransaction(async (tx) => {
+        await tx.write('Todo', [{ id: 1, title: 'undone' }]);
+        throw new Error('rollback');
+      })
+    ).rejects.toThrow('rollback');
+    expect((await ds.read('Todo', { id: 1 })).rows[0]?.title).toBe('kept');
   });
 });

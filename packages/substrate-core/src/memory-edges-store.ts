@@ -37,9 +37,10 @@ export class MemoryEdgesStore implements EdgesStore {
   readonly #fromIndex: Map<string, Set<string>> = new Map();
   private readonly now: () => Date;
   private counter = 0;
-  // Guards nested `withTransaction` from taking a second snapshot — the
-  // outermost tx owns the rollback point. Mirrors MemoryDataset.#inTx.
-  #inTx = false;
+  // Non-null while a tx is open: one step per change, run in reverse on
+  // rollback. A nested `withTransaction` joins it — the outermost tx owns the
+  // rollback point.
+  #undo: Array<() => void> | null = null;
 
   /**
    * Memory-backed edges stores cannot enlist into any dataset's substrate
@@ -79,13 +80,37 @@ export class MemoryEdgesStore implements EdgesStore {
   }
 
   #indexRemove(edge: Edge): void {
-    this.#toIndex.get(refKey(edge.to))?.delete(edge.id);
-    this.#fromIndex.get(refKey(edge.from))?.delete(edge.id);
+    this.#unindex(this.#toIndex, refKey(edge.to), edge.id);
+    this.#unindex(this.#fromIndex, refKey(edge.from), edge.id);
   }
 
-  /** Rebuild both indexes from `this.edges`. Used on tx rollback, where the
-   * edges map is swapped back to a pre-tx snapshot and the incrementally
-   * maintained indexes would otherwise be stale. O(N) on the exceptional path. */
+  #unindex(index: Map<string, Set<string>>, key: string, id: string): void {
+    const ids = index.get(key);
+    ids?.delete(id);
+    if (ids?.size === 0) index.delete(key);
+  }
+
+  /**
+   * Stores a changed edge, recording how to undo it. A stored edge is always
+   * replaced, never changed in place: the undo log holds the old one.
+   */
+  #replace(prior: Edge, next: Edge): void {
+    this.edges.set(prior.id, next);
+    this.#undo?.push(() => this.edges.set(prior.id, prior));
+  }
+
+  /** Records the whole map before a drop, which reads every edge anyway. */
+  #undoDrop(): void {
+    if (this.#undo === null) return;
+    const before = new Map(this.edges);
+    this.#undo.push(() => {
+      this.edges = before;
+      this.#rebuildIndexes();
+    });
+  }
+
+  /** Rebuild both indexes from `this.edges`. Used to undo a drop, which swaps
+   * the edges map back to its copy from before. O(N) on the exceptional path. */
   #rebuildIndexes(): void {
     this.#toIndex.clear();
     this.#fromIndex.clear();
@@ -125,6 +150,10 @@ export class MemoryEdgesStore implements EdgesStore {
     };
     this.edges.set(edge.id, edge);
     this.#indexAdd(edge);
+    this.#undo?.push(() => {
+      this.edges.delete(edge.id);
+      this.#indexRemove(edge);
+    });
     return this.#copy(edge);
   }
 
@@ -143,7 +172,7 @@ export class MemoryEdgesStore implements EdgesStore {
     const existing = this.edges.get(id);
     if (!existing) return;
     if (existing.deletedAt !== undefined) return;
-    existing.deletedAt = at ?? this.now();
+    this.#replace(existing, { ...existing, deletedAt: at ?? this.now() });
   }
 
   async update(patch: EdgePatch): Promise<void> {
@@ -156,12 +185,10 @@ export class MemoryEdgesStore implements EdgesStore {
     const existing = this.edges.get(patch.id);
     if (!existing) return;
 
-    if (patch.lastSweptAt !== undefined) {
-      existing.lastSweptAt = patch.lastSweptAt;
-    }
-    if (patch.blocked !== undefined) {
-      existing.blocked = patch.blocked;
-    }
+    const next = { ...existing };
+    if (patch.lastSweptAt !== undefined) next.lastSweptAt = patch.lastSweptAt;
+    if (patch.blocked !== undefined) next.blocked = patch.blocked;
+    this.#replace(existing, next);
   }
 
   async readNextBatch(
@@ -271,6 +298,7 @@ export class MemoryEdgesStore implements EdgesStore {
   async dropEdgesByNamespace(namespace: string, within?: readonly string[]): Promise<number> {
     const allowed = within === undefined ? null : new Set([namespace, ...within]);
     let count = 0;
+    this.#undoDrop();
     for (const id of Array.from(this.edges.keys())) {
       const edge = this.edges.get(id);
       if (edge === undefined) continue;
@@ -292,6 +320,7 @@ export class MemoryEdgesStore implements EdgesStore {
   ): Promise<number> {
     const allowed = within === undefined ? null : new Set([namespace, ...within]);
     let count = 0;
+    this.#undoDrop();
     for (const id of Array.from(this.edges.keys())) {
       const edge = this.edges.get(id);
       if (edge === undefined) continue;
@@ -307,32 +336,30 @@ export class MemoryEdgesStore implements EdgesStore {
   }
 
   /**
-   * Snapshot-and-restore atomicity. Spec §4.6, G1 §5.3.
+   * All-or-nothing writes. Spec §4.6, G1 §5.3.
    *
    * The memory store holds a single `edges` Map; tx routing goes through
-   * `this`. On throw, we swap `edges` back to the pre-tx snapshot. The clone
-   * depth is one level (map + per-edge `{...}`) so `tombstone` / `update`
-   * mutations — which flip fields on the Edge object — are isolated.
+   * `this`. Each change records how to undo it, and on throw those steps run in
+   * reverse, so a transaction costs what it touches, not the size of the store.
    */
   async withTransaction<T>(fn: (tx: EdgesStore) => Promise<T>): Promise<T> {
-    if (this.#inTx) {
+    if (this.#undo !== null) {
       // Flattened re-entry: outer tx owns the rollback point. A throw here
-      // unwinds to the outer `withTransaction` which performs the restore.
+      // unwinds to the outer `withTransaction` which performs the rollback.
       return fn(this);
     }
 
-    const snapshot = new Map<string, Edge>();
-    for (const [id, edge] of this.edges.entries()) snapshot.set(id, { ...edge });
-
-    this.#inTx = true;
+    const undo: Array<() => void> = [];
+    this.#undo = undo;
     try {
       return await fn(this);
     } catch (err) {
-      this.edges = snapshot;
-      this.#rebuildIndexes();
+      // Closed first, so undoing records nothing.
+      this.#undo = null;
+      for (const step of undo.reverse()) step();
       throw err;
     } finally {
-      this.#inTx = false;
+      this.#undo = null;
     }
   }
 }
