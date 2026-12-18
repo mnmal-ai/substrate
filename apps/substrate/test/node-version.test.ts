@@ -17,7 +17,7 @@ describe('nodeVersionRefusal', () => {
   });
 
   it('refuses versions below the minimum, naming both', () => {
-    for (const v of ['26.14.0', '26.13.1', '26.2.0', '24.11.1']) {
+    for (const v of ['26.15.0', '26.14.0', '26.13.1', '26.2.0', '24.11.1']) {
       const refusal = nodeVersionRefusal(v);
       expect(refusal).toContain(MIN_NODE_VERSION);
       expect(refusal).toContain(v);
@@ -25,7 +25,7 @@ describe('nodeVersionRefusal', () => {
   });
 
   it('accepts the minimum and newer', () => {
-    for (const v of ['26.15.0', '26.15.10', '26.16.0', '27.0.0']) {
+    for (const v of ['26.15.1', '26.15.10', '26.16.0', '27.0.0']) {
       expect(nodeVersionRefusal(v)).toBeNull();
     }
   });

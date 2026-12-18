@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.3.3 (2026-12-18)
+
+### Security
+
+- **Substrate requires Node 26.15.1 or newer.** Node 26 up to 26.15.0 has a critical memory corruption bug in `JSON.parse` (CVE-2026-143945): malformed JSON sent to the server can crash it or run code on it. The binaries now refuse to start on an affected Node, `engines` asks for `>=26.15.1`, and the container image ships 26.15.1. Upgrade Node on every host that runs Substrate; installing this release does not do it for you.
+
 ## 1.3.2 (2026-12-16)
 
 ### Fixed
