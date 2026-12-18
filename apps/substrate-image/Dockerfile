@@ -15,9 +15,9 @@
 # pnpm major would resolve a lockfile it did not write.
 
 FROM debian:trixie-slim AS node
-ARG NODE_VERSION=26.15.0
-ARG NODE_SHA256_X64=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0
-ARG NODE_SHA256_ARM64=7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67
+ARG NODE_VERSION=26.15.1
+ARG NODE_SHA256_X64=1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd
+ARG NODE_SHA256_ARM64=445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5
 # curl also serves the HEALTHCHECK; the Node binary links libatomic.
 RUN set -eux; \
     apt-get update; \
