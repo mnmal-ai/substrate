@@ -2,7 +2,7 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
-## Unreleased
+## 1.3.3 (2026-12-18)
 
 ### Security
 
