@@ -190,4 +190,44 @@ describe('bridge error wording', () => {
     ]);
     expect(JSON.stringify(metrics)).toContain('10.1.2.3');
   });
+
+  // A far list cut off at its page limit must not read as complete here.
+  it("carries the far answer's _pagination, _completeness and _diagnostics across", async () => {
+    const sub = new BridgeSubsystem({
+      bridges: {
+        has: () => true,
+        get: () => ({
+          ...bridgeStub('peripheral-a'),
+          isReachable: () => true,
+          query: async () => ({
+            schemaVersion: 't',
+            data: { 'alpha/Widget': [['w1']], 'alpha/Other': [] },
+            shapes: { 'alpha/Widget': 'list', 'alpha/Other': 'list' },
+            _pagination: {
+              'alpha/Widget': { hasMore: true, nextCursor: 'c1' },
+              'alpha/Unasked': { hasMore: true }
+            },
+            _completeness: { 'alpha/Widget': { complete: false, unreachable: ['far-b'] } },
+            _diagnostics: { 'alpha/Widget': { unknownProjectionFields: ['nope'] } }
+          })
+        }),
+        isUnreachable: () => false,
+        entries: () => []
+      },
+      metric: () => {}
+    });
+    const env = envelope();
+    await sub.runQuery(
+      'alpha',
+      { 'alpha/Widget': { fields: { id: true } }, 'alpha/Other': { fields: { id: true } } },
+      env
+    );
+
+    // Only the keys this bucket asked for, and only where the far side set one.
+    expect(env._pagination).toEqual({ 'alpha/Widget': { hasMore: true, nextCursor: 'c1' } });
+    expect(env._completeness).toEqual({
+      'alpha/Widget': { complete: false, unreachable: ['far-b'] }
+    });
+    expect(env._diagnostics).toEqual({ 'alpha/Widget': { unknownProjectionFields: ['nope'] } });
+  });
 });

@@ -2,6 +2,14 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Fixed
+
+- **A read through a bridge keeps the far server's `_pagination`, `_completeness` and `_diagnostics`.** They were dropped, so a list the far server cut off at its page limit arrived with no `hasMore` and no cursor and looked complete.
+- **One failed sweep step no longer stops the steps after it.** A failure in the idempotency reap, the tombstone purge, the embeddings cleanup or the `act` result reap is logged and the remaining steps still run. An edge-sweep failure still ends the cycle.
+- **The sweep skips the embeddings cleanup on a Postgres store without the recall plugin.** Its tables do not exist there, so every cycle failed at that step and expired `act` results were never deleted.
+
 ## 1.3.3 (2026-12-18)
 
 ### Security
