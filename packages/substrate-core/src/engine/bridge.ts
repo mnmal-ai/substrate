@@ -2,7 +2,8 @@
  * Bridge-proxy subsystem (§5.8 / §6.5).
  *
  * Routes a per-namespace bucket to the registered `BridgeClient`, merges its
- * `data`/`shapes`/`errors` into the envelope in place, and surfaces
+ * `data`/`shapes`/`errors` (and, for a query, its `_pagination`,
+ * `_completeness` and `_diagnostics`) into the envelope in place, and surfaces
  * unreachable or errored bridges as per-key orphan / error markers. Takes its
  * engine slice via `BridgeSubsystemDeps` and never imports `Engine`.
  */
@@ -98,6 +99,15 @@ export class BridgeSubsystem {
         const shape = result.shapes?.[key];
         if (data !== undefined) envelope.data[key] = data;
         if (shape !== undefined) envelope.shapes[key] = shape;
+        // Without these a cut-off or partial far answer reads as complete here.
+        const page = result._pagination?.[key];
+        if (page !== undefined) envelope._pagination = { ...envelope._pagination, [key]: page };
+        const completeness = result._completeness?.[key];
+        if (completeness !== undefined)
+          envelope._completeness = { ...envelope._completeness, [key]: completeness };
+        const diagnostics = result._diagnostics?.[key];
+        if (diagnostics !== undefined)
+          envelope._diagnostics = { ...envelope._diagnostics, [key]: diagnostics };
       }
       if (result.errors !== undefined && result.errors.length > 0) {
         if (envelope.errors === undefined) envelope.errors = [];
