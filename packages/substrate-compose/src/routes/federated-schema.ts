@@ -1,7 +1,9 @@
 /**
  * GET /substrate/v1/federated-schema — return the federated schema view
- * (§4.7), narrowed to the namespaces the caller's grant names. Shape: `Record<ns, Schema>`. Clients that drive multi-ns
- * frames call this at cold-start to build their `nsIndex` map.
+ * (§4.7), narrowed to the namespaces the caller's grant names. A caller holding read and admin on
+ * `_system` gets every hosted namespace, so an admin can grant one its own key does not name.
+ * Shape: `Record<ns, Schema>`. Clients that drive multi-ns frames call this at cold-start to build
+ * their `nsIndex` map.
  *
  * Plus, when the caller may read them (read and admin on `_system`), enum verification verdicts under the
  * `_enumVerdicts` key: per-field {@link EnumVerdictView} from
@@ -40,14 +42,28 @@ export function federatedSchemaRoute(
   adminCapability = 'admin'
 ): HttpHandler {
   return async (req) => {
-    // Only the namespaces the caller holds something in.
+    // Only the namespaces the caller holds something in, unless it administers the server.
+    const admin = holdsSystemAdmin(req.identity, adminCapability);
     const schema = Object.fromEntries(
-      Object.entries(engine.federatedSchema()).filter(([ns]) => seesNamespace(req.identity, ns))
+      Object.entries(engine.federatedSchema()).filter(
+        ([ns]) => admin || seesNamespace(req.identity, ns)
+      )
     );
     const verdicts = await readVerdicts(engine, req, trustedProxies, authEnabled, adminCapability);
     if (verdicts === null) return jsonResponse(200, schema);
     return jsonResponse(200, { ...schema, _enumVerdicts: verdicts });
   };
+}
+
+/** Whether the caller's grant holds read and the admin capability on `_system`. */
+function holdsSystemAdmin(
+  identity: Parameters<typeof grantOf>[0],
+  adminCapability: string
+): boolean {
+  const grant = grantOf(identity);
+  if (grant === null) return false;
+  const held = grantedIn(grant, '_system');
+  return held.includes('read') && held.includes(adminCapability);
 }
 
 /**
@@ -67,10 +83,8 @@ async function readVerdicts(
   // refused frame in /substrate/v1/errors, so each schema fetch by such a client logged one. The
   // verdicts sit under the admin gate, so that is any caller without both read and admin on
   // _system. A caller with no grant at all is still asked, since how that resolves is the engine's.
-  const grant = grantOf(req.identity);
-  if (grant !== null) {
-    const held = grantedIn(grant, '_system');
-    if (!held.includes('read') || !held.includes(adminCapability)) return null;
+  if (grantOf(req.identity) !== null && !holdsSystemAdmin(req.identity, adminCapability)) {
+    return null;
   }
   try {
     const envelope = await engine.query({
