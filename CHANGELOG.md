@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Changed
+
+- **`GET /substrate/v1/federated-schema` lists every hosted namespace for an admin.** A key holding read and the admin capability on `_system` used to see only the namespaces its own grant named, so the terminal UI's grant editor could not offer a namespace the admin key did not hold. Reading rows in a namespace still needs a grant on it.
+
 ## 1.3.4 (2026-12-18)
 
 ### Fixed

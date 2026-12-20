@@ -162,3 +162,50 @@ describe('the verdict probe runs only for a caller the verdicts admit: read and 
     expect(calls()).toBe(1);
   });
 });
+
+describe('which namespaces the answer lists', () => {
+  const engine = {
+    federatedSchema: () => ({
+      journal: stubSchema('journal'),
+      board: stubSchema('board'),
+      _system: stubSchema('_system')
+    }),
+    query: async () => ({ data: { '_system/EnumCheckVerdict': [] }, errors: [] })
+  } as unknown as Engine;
+  const namespaces = async (grants: Record<string, string[]>, adminCapability?: string) => {
+    const res = await federatedSchemaRoute(
+      engine,
+      undefined,
+      undefined,
+      adminCapability
+    )({ ...REQ, identity: { id: 'x', grants } } as never);
+    return Object.keys(JSON.parse(String(res.body)) as object)
+      .filter((k) => k !== '_enumVerdicts')
+      .sort();
+  };
+
+  it('lists only the granted namespaces for a caller without admin', async () => {
+    expect(await namespaces({ journal: ['read'] })).toEqual(['journal']);
+    expect(await namespaces({ journal: ['read'], _system: ['read'] })).toEqual([
+      '_system',
+      'journal'
+    ]);
+  });
+
+  it('lists every hosted namespace for a caller holding read and admin on _system', async () => {
+    expect(await namespaces({ journal: ['read'], _system: ['read', 'admin'] })).toEqual([
+      '_system',
+      'board',
+      'journal'
+    ]);
+  });
+
+  it('judges admin by the configured capability', async () => {
+    expect(await namespaces({ _system: ['read', 'admin'] }, 'root')).toEqual(['_system']);
+    expect(await namespaces({ _system: ['read', 'root'] }, 'root')).toEqual([
+      '_system',
+      'board',
+      'journal'
+    ]);
+  });
+});

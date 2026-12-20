@@ -20,7 +20,7 @@ than its behaviour.
 | **whoami** | `GET /substrate/v1/whoami` | `whoami` | — |
 | onboarding doc | `GET /substrate/v1/onboard` | — | — |
 | schema: overview of all types | — | `schema` (no args): one line of `field: type` per type, plus the `query` options; the MCP `instructions` at session start carry type, action and mutation names only | — |
-| schema: every namespace the caller's grant names | `GET /substrate/v1/federated-schema` | `schema {full: true}` | — |
+| schema: every namespace the caller's grant names (all hosted namespaces for an admin on `_system`) | `GET /substrate/v1/federated-schema` | `schema {full: true}` | — |
 | schema: one namespace | `GET /substrate/v1/schema/<ns>` | `schema {namespace, shape: "full"}`; without `shape`, that namespace's `field: type` lines | — |
 | schema: one type | `GET /substrate/v1/schema/<ns>/<Type>[?shape=]` | `schema {namespace,type,shape}` | — |
 | schema: default namespace | `GET /substrate/v1/schema` | — | — |
