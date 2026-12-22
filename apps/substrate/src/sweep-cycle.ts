@@ -18,8 +18,10 @@
  *   5. act-result-reap — drops expired `act` result records. Skipped when no
  *      act result store is supplied.
  *
- * Each step's failure is wrapped in `SweepStageError` carrying the stage
- * tag so the caller's `.catch` formats `sweep cycle failed [stage]: …`.
+ * An edge-sweep failure rejects with a `SweepStageError` and no later step
+ * runs. A failure in any later step is collected in `failures` and the steps
+ * after it still run, so one broken step cannot starve the others. The
+ * caller formats each as `sweep cycle failed [stage]: …`.
  * Each step is a caller-supplied thunk.
  */
 
@@ -56,6 +58,8 @@ export interface SweepCycleResult {
   embeddingsGc?: number;
   /** `reapExpired()` return value of the act result store when that arm ran; `undefined` otherwise. */
   actReap?: unknown;
+  /** One entry per step after the edge sweep that failed. The other steps still ran. */
+  failures: SweepStageError[];
 }
 
 export async function runSweepCycle(
@@ -71,39 +75,24 @@ export async function runSweepCycle(
   } catch (err) {
     throw new SweepStageError('edge-sweep', err);
   }
-  let reap: unknown;
-  if (reapFn !== null) {
+  const failures: SweepStageError[] = [];
+  const step = async <T>(
+    stage: SweepStage,
+    fn: (() => Promise<T>) | null
+  ): Promise<T | undefined> => {
+    if (fn === null) return undefined;
     try {
-      reap = await reapFn();
+      return await fn();
     } catch (err) {
-      throw new SweepStageError('idempotency-reap', err);
+      failures.push(new SweepStageError(stage, err));
+      return undefined;
     }
-  }
-  let tombstonePurge: TombstonePurgeResult | undefined;
-  if (purgeFn !== null) {
-    try {
-      tombstonePurge = await purgeFn();
-    } catch (err) {
-      throw new SweepStageError('tombstone-purge', err);
-    }
-  }
-  let embeddingsGc: number | undefined;
-  if (embeddingsGcFn !== null) {
-    try {
-      embeddingsGc = await embeddingsGcFn();
-    } catch (err) {
-      throw new SweepStageError('embeddings-gc', err);
-    }
-  }
-  let actReap: unknown;
-  if (actReapFn !== null) {
-    try {
-      actReap = await actReapFn();
-    } catch (err) {
-      throw new SweepStageError('act-result-reap', err);
-    }
-  }
-  const result: SweepCycleResult = { state: nextState };
+  };
+  const reap = await step('idempotency-reap', reapFn);
+  const tombstonePurge = await step('tombstone-purge', purgeFn);
+  const embeddingsGc = await step('embeddings-gc', embeddingsGcFn);
+  const actReap = await step('act-result-reap', actReapFn);
+  const result: SweepCycleResult = { state: nextState, failures };
   if (actReap !== undefined) result.actReap = actReap;
   if (reap !== undefined) result.reap = reap;
   if (tombstonePurge !== undefined) result.tombstonePurge = tombstonePurge;

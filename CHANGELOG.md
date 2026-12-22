@@ -2,6 +2,30 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.3.6 (2026-12-21)
+
+### Fixed
+
+- **`substrate federate check` no longer reports a working bridge as an unknown key.** The check minted its token without an audience, so a peer answered 401 `missing_audience` and the check told the operator to register or rotate a good key. It now sets the audience to the peer's origin, as the bridge does, and when a peer gives a reason for a 401 the check shows that reason.
+
+### Changed
+
+- **A filtered read on the in-memory store analyses its `where` once, not once per row.** Evaluating a row re-derived the where's joint walk group each time, which cost about half of a filtered scan. The group is now kept per where object. Postgres compiles the where to SQL and is unchanged.
+
+## 1.3.5 (2026-12-19)
+
+### Changed
+
+- **`GET /substrate/v1/federated-schema` lists every hosted namespace for an admin.** A key holding read and the admin capability on `_system` used to see only the namespaces its own grant named, so the terminal UI's grant editor could not offer a namespace the admin key did not hold. Reading rows in a namespace still needs a grant on it.
+
+## 1.3.4 (2026-12-18)
+
+### Fixed
+
+- **A read through a bridge keeps the far server's `_pagination`, `_completeness` and `_diagnostics`.** They were dropped, so a list the far server cut off at its page limit arrived with no `hasMore` and no cursor and looked complete.
+- **One failed sweep step no longer stops the steps after it.** A failure in the idempotency reap, the tombstone purge, the embeddings cleanup or the `act` result reap is logged and the remaining steps still run. An edge-sweep failure still ends the cycle.
+- **The sweep skips the embeddings cleanup on a Postgres store without the recall plugin.** Its tables do not exist there, so every cycle failed at that step and expired `act` results were never deleted.
+
 ## 1.3.3 (2026-12-18)
 
 ### Security

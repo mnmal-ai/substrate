@@ -54,6 +54,8 @@ export function startBackground(args: {
   edges: EdgesStore;
   storeSql: Sql | null;
   stores: Pick<RecallStores, 'recallStore' | 'lexicalStore'>;
+  /** Whether the recall plugin is loaded. Its tables exist only then. */
+  recallLoaded: boolean;
   composedDatasets: MemoryDatasetRegistry;
   nsDefs: ReadonlyMap<string, NamespaceDefinition>;
   sentinelClientConfig: SentinelClientConfig | null;
@@ -69,6 +71,7 @@ export function startBackground(args: {
     edges,
     storeSql,
     stores,
+    recallLoaded,
     composedDatasets,
     nsDefs,
     sentinelClientConfig,
@@ -126,9 +129,10 @@ export function startBackground(args: {
     // HNSW index accretes vectors, and `lexical` keeps the text, of deleted
     // rows forever. Sequenced after tombstone-purge so a row hard-deleted
     // this tick sheds both in the same tick. Pg-only — the in-memory stores
-    // are ephemeral.
-    const pgRecall = recallStore instanceof PgEmbeddingsStore ? recallStore : null;
-    const pgLexical = lexicalStore instanceof PgLexicalStore ? lexicalStore : null;
+    // are ephemeral. Skipped without the recall plugin: the store objects
+    // are always built, but only the plugin's migrations create their tables.
+    const pgRecall = recallLoaded && recallStore instanceof PgEmbeddingsStore ? recallStore : null;
+    const pgLexical = recallLoaded && lexicalStore instanceof PgLexicalStore ? lexicalStore : null;
     const embeddingsGcFn =
       pgRecall !== null || pgLexical !== null
         ? async (): Promise<number> =>
@@ -163,8 +167,11 @@ export function startBackground(args: {
     run
       .then((result) => {
         if (result === null) return;
-        const { state, reap, tombstonePurge, embeddingsGc, actReap } = result;
+        const { state, reap, tombstonePurge, embeddingsGc, actReap, failures } = result;
         sweepState = state;
+        for (const failure of failures) {
+          process.stderr.write(`sweep cycle failed [${failure.stage}]: ${failure.message}\n`);
+        }
         if (reap !== undefined) {
           process.stdout.write(`plugin.idempotency_reap ${JSON.stringify(reap)}\n`);
         }
