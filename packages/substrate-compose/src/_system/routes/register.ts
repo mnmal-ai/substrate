@@ -193,7 +193,7 @@ export function registerRoute(
         }
         // The consumed row is the invite as this transaction holds it, so an
         // invite voided after the early check still redeems nothing.
-        if (inviteExpired(consumed.row, createdAt)) throw new InviteExpiredError();
+        if (inviteExpired(consumed.row, now())) throw new InviteExpiredError();
         // Two invites can name one kid. Memory runs a transaction body in one piece, so
         // this read is the guard there; pg's live-kid unique index refuses the write below.
         if (named !== null && (await kidLive(tx))) throw new KidTakenError();
