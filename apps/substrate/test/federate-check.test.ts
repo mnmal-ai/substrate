@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as pathJoin } from 'node:path';
@@ -122,6 +123,49 @@ describe('runCheck', () => {
     );
     expect(failedStep(results)).toBe('auth');
     expect(results[0]?.steps[3]?.detail).toMatch(/does not recognise kid 'k1'/);
+  });
+
+  it('shows the reason the peer gave for rejecting the token', async () => {
+    const results = await runCheck(
+      'peer-b',
+      envWith(),
+      deps({
+        ...HEALTHY,
+        '/substrate/v1/whoami': {
+          status: 401,
+          body: {
+            code: 'unauthorized',
+            reason: 'missing_audience',
+            detail: 'the token has no aud'
+          },
+          raw: ''
+        }
+      })
+    );
+    expect(failedStep(results)).toBe('auth');
+    const detail = results[0]?.steps[3]?.detail;
+    expect(detail).toMatch(/missing_audience — the token has no aud/);
+    expect(detail).not.toMatch(/does not recognise/);
+  });
+
+  it("mints its token with the peer's origin as the audience", async () => {
+    const { privateKey } = generateKeyPairSync('ed25519', {
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' }
+    });
+    writeFileSync(keyPath, privateKey, { mode: 0o600 });
+    let sent: string | undefined;
+    const answer = peer(HEALTHY);
+    await runCheck('peer-b', envWith(), {
+      httpJson: async (url, opts) => {
+        if (url.endsWith('/whoami')) sent = opts?.headers?.authorization;
+        return answer(url, opts);
+      }
+    });
+    const payload = JSON.parse(
+      Buffer.from(sent?.split('.')[1] ?? '', 'base64url').toString('utf8')
+    ) as { aud?: unknown };
+    expect(payload.aud).toBe(ORIGIN);
   });
 
   it('reports a credential that arrived but grants an empty capability set', async () => {

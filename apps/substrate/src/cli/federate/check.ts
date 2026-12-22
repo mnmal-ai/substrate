@@ -80,7 +80,9 @@ export async function runCheck(
 ): Promise<Array<CheckResult>> {
   const call = deps.httpJson ?? httpJson;
   const mintToken =
-    deps.tokenFor ?? ((cred: BridgeCredential) => makeAuthorizationProvider(cred)());
+    deps.tokenFor ??
+    // The peer checks `aud` against its own origins, as it does for the bridge.
+    ((cred: BridgeCredential) => makeAuthorizationProvider(cred, { audience: cred.origin })());
 
   const specs = parseBridges(env.SUBSTRATE_BRIDGES);
   const creds = parseBridgeCreds(env.SUBSTRATE_BRIDGE_CREDENTIALS);
@@ -200,6 +202,16 @@ async function checkOne(
       headers: { authorization }
     });
     if (res.status === 401) {
+      // The peer names a reason only for a fault in the token itself. A bare
+      // 401 is an unknown kid or a bad signature, which it does not tell apart.
+      const { reason, detail } = (res.body ?? {}) as { reason?: unknown; detail?: unknown };
+      if (typeof reason === 'string') {
+        return fail(
+          3,
+          `peer rejected the token for kid '${cred.kid}': ${reason}` +
+            (typeof detail === 'string' ? ` — ${detail}` : '')
+        );
+      }
       return fail(
         3,
         `peer does not recognise kid '${cred.kid}' — register it there, or it was revoked`
