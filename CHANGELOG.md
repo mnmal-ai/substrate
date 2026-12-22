@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Fixed
+
+- **`substrate federate check` no longer reports a working bridge as an unknown key.** The check minted its token without an audience, so a peer answered 401 `missing_audience` and the check told the operator to register or rotate a good key. It now sets the audience to the peer's origin, as the bridge does, and when a peer gives a reason for a 401 the check shows that reason.
+
 ## 1.3.5 (2026-12-19)
 
 ### Changed
