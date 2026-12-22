@@ -2,6 +2,16 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## 1.3.6 (2026-12-21)
+
+### Fixed
+
+- **`substrate federate check` no longer reports a working bridge as an unknown key.** The check minted its token without an audience, so a peer answered 401 `missing_audience` and the check told the operator to register or rotate a good key. It now sets the audience to the peer's origin, as the bridge does, and when a peer gives a reason for a 401 the check shows that reason.
+
+### Changed
+
+- **A filtered read on the in-memory store analyses its `where` once, not once per row.** Evaluating a row re-derived the where's joint walk group each time, which cost about half of a filtered scan. The group is now kept per where object. Postgres compiles the where to SQL and is unchanged.
+
 ## 1.3.5 (2026-12-19)
 
 ### Changed
