@@ -265,10 +265,27 @@ export function evaluateWhere(
   walk?: WalkContext
 ): boolean {
   if (walk !== undefined) {
-    const group = bindingWalks(where);
+    const group = bindingWalksOf(where);
     if (group.length > 0) return evaluateGroup(row, where, fieldDefOf, walk, group);
   }
   return evaluateMembers(row, where, fieldDefOf, walk, NO_WALKS);
+}
+
+const BINDING_WALKS = new WeakMap<object, WalkNode[]>();
+
+/**
+ * {@link bindingWalks}, kept per where object: a read evaluates one where
+ * against every row, and the answer depends on the where alone. The walk
+ * nodes are the where's own, so a where must not be changed between rows.
+ */
+function bindingWalksOf(where: WhereClause): WalkNode[] {
+  if (where === null || typeof where !== 'object') return bindingWalks(where);
+  let group = BINDING_WALKS.get(where);
+  if (group === undefined) {
+    group = bindingWalks(where);
+    BINDING_WALKS.set(where, group);
+  }
+  return group;
 }
 
 const NO_WALKS: ReadonlySet<WalkNode> = new Set();
