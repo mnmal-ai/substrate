@@ -180,6 +180,7 @@ export async function runServe(): Promise<void> {
     edges,
     storeSql,
     stores: { recallStore, lexicalStore },
+    recallLoaded: kernel.some((plugin) => plugin.name === 'substrate-recall'),
     composedDatasets,
     nsDefs,
     sentinelClientConfig,

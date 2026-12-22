@@ -40,23 +40,20 @@ describe('runSweepCycle', () => {
     expect((thrown as SweepStageError).cause).toBe(boom);
   });
 
-  it('tags an idempotency-reap failure with stage="idempotency-reap"', async () => {
+  it('reports an idempotency-reap failure with stage="idempotency-reap"', async () => {
     const boom = new Error('pg idempotency table unreachable');
-    let thrown: unknown;
-    try {
-      await runSweepCycle(
-        async () => NEXT_STATE,
-        async () => {
-          throw boom;
-        }
-      );
-    } catch (err) {
-      thrown = err;
-    }
-    expect(thrown).toBeInstanceOf(SweepStageError);
-    expect((thrown as SweepStageError).stage).toBe('idempotency-reap');
-    expect((thrown as SweepStageError).message).toBe('pg idempotency table unreachable');
-    expect((thrown as SweepStageError).cause).toBe(boom);
+    const result = await runSweepCycle(
+      async () => NEXT_STATE,
+      async () => {
+        throw boom;
+      }
+    );
+    expect(result.state).toEqual(NEXT_STATE);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0]).toBeInstanceOf(SweepStageError);
+    expect(result.failures[0]?.stage).toBe('idempotency-reap');
+    expect(result.failures[0]?.message).toBe('pg idempotency table unreachable');
+    expect(result.failures[0]?.cause).toBe(boom);
   });
 
   it('does NOT call the reap arm when the edge sweep rejects', async () => {
@@ -108,41 +105,38 @@ describe('runSweepCycle', () => {
     expect(result.tombstonePurge).toBeUndefined();
   });
 
-  it('tags a tombstone-purge failure with stage="tombstone-purge"', async () => {
+  it('reports a tombstone-purge failure with stage="tombstone-purge"', async () => {
     const boom = new Error('rows table unreachable');
-    let thrown: unknown;
-    try {
-      await runSweepCycle(
-        async () => NEXT_STATE,
-        null,
-        async () => {
-          throw boom;
-        }
-      );
-    } catch (err) {
-      thrown = err;
-    }
-    expect(thrown).toBeInstanceOf(SweepStageError);
-    expect((thrown as SweepStageError).stage).toBe('tombstone-purge');
-    expect((thrown as SweepStageError).message).toBe('rows table unreachable');
-    expect((thrown as SweepStageError).cause).toBe(boom);
+    const result = await runSweepCycle(
+      async () => NEXT_STATE,
+      null,
+      async () => {
+        throw boom;
+      }
+    );
+    expect(result.failures.map((f) => f.stage)).toEqual(['tombstone-purge']);
+    expect(result.failures[0]?.cause).toBe(boom);
   });
 
-  it('does NOT call the purge arm when the reap arm rejects', async () => {
+  it('still calls the purge arm when the reap arm rejects', async () => {
     let purgeCalled = false;
-    await expect(
-      runSweepCycle(
-        async () => NEXT_STATE,
-        async () => {
-          throw new Error('reap-boom');
-        },
-        async () => {
-          purgeCalled = true;
-          return { rows: 0, edges: 0 };
-        }
-      )
-    ).rejects.toBeInstanceOf(SweepStageError);
-    expect(purgeCalled).toBe(false);
+    const result = await runSweepCycle(
+      async () => NEXT_STATE,
+      async () => {
+        throw new Error('reap-boom');
+      },
+      async () => {
+        purgeCalled = true;
+        return { rows: 0, edges: 0 };
+      }
+    );
+    expect(purgeCalled).toBe(true);
+    expect(result.failures.map((f) => f.stage)).toEqual(['idempotency-reap']);
+  });
+
+  it('reports no failures on a clean cycle', async () => {
+    const result = await runSweepCycle(async () => NEXT_STATE, null);
+    expect(result.failures).toEqual([]);
   });
 });
 
@@ -163,24 +157,21 @@ describe('runSweepCycle — embeddings-gc arm', () => {
     expect(result.embeddingsGc).toBeUndefined();
   });
 
-  it('tags an embeddings-gc failure with stage="embeddings-gc"', async () => {
-    const boom = new Error('embeddings unreachable');
-    let thrown: unknown;
-    try {
-      await runSweepCycle(
-        async () => NEXT_STATE,
-        null,
-        null,
-        async () => {
-          throw boom;
-        }
-      );
-    } catch (err) {
-      thrown = err;
-    }
-    expect(thrown).toBeInstanceOf(SweepStageError);
-    expect((thrown as SweepStageError).stage).toBe('embeddings-gc');
-    expect((thrown as SweepStageError).cause).toBe(boom);
+  it('runs the act-result reap when embeddings-gc fails, and reports the failure', async () => {
+    const boom = new Error('relation "embeddings" does not exist');
+    const result = await runSweepCycle(
+      async () => NEXT_STATE,
+      null,
+      null,
+      async () => {
+        throw boom;
+      },
+      async () => ({ deleted: 4 })
+    );
+    expect(result.actReap).toEqual({ deleted: 4 });
+    expect(result.embeddingsGc).toBeUndefined();
+    expect(result.failures.map((f) => f.stage)).toEqual(['embeddings-gc']);
+    expect(result.failures[0]?.cause).toBe(boom);
   });
 
   it('runs after tombstone-purge — both results present on a full four-arm tick', async () => {
@@ -227,8 +218,8 @@ describe('runSweepCycle — embeddings-gc arm', () => {
     expect(result.actReap).toEqual({ deleted: 2 });
   });
 
-  it('tags an act-result reap failure with stage="act-result-reap"', async () => {
-    const rejected = runSweepCycle(
+  it('reports an act-result reap failure with stage="act-result-reap"', async () => {
+    const result = await runSweepCycle(
       async () => NEXT_STATE,
       null,
       null,
@@ -237,8 +228,7 @@ describe('runSweepCycle — embeddings-gc arm', () => {
         throw new Error('results unreachable');
       }
     );
-    await expect(rejected).rejects.toBeInstanceOf(SweepStageError);
-    await expect(rejected).rejects.toMatchObject({ stage: 'act-result-reap' });
+    expect(result.failures.map((f) => f.stage)).toEqual(['act-result-reap']);
   });
 
   it('skips the act-result reap when null', async () => {
