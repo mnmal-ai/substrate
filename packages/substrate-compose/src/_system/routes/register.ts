@@ -147,19 +147,12 @@ export function registerRoute(
         message: 'invite has already been consumed'
       });
     }
-    const expiresAt = invite.expiresAt;
-    const expiresDate =
-      expiresAt instanceof Date
-        ? expiresAt
-        : typeof expiresAt === 'string'
-          ? new Date(expiresAt)
-          : null;
-    if (expiresDate === null || expiresDate.getTime() <= now().getTime()) {
-      return jsonResponse(410, {
+    const expired = (): SubstrateResponse =>
+      jsonResponse(410, {
         code: 'invite_expired',
         message: 'invite has expired'
       });
-    }
+    if (inviteExpired(invite, now())) return expired();
 
     // A named invite's kid, set by the operator at mint; the request body never chooses it.
     // Otherwise 16 random bytes → a 22-char base64url kid; collisions are negligible.
@@ -198,6 +191,9 @@ export function registerRoute(
         if (!consumed.matched) {
           throw new RegisterRaceError();
         }
+        // The consumed row is the invite as this transaction holds it, so an
+        // invite voided after the early check still redeems nothing.
+        if (inviteExpired(consumed.row, createdAt)) throw new InviteExpiredError();
         // Two invites can name one kid. Memory runs a transaction body in one piece, so
         // this read is the guard there; pg's live-kid unique index refuses the write below.
         if (named !== null && (await kidLive(tx))) throw new KidTakenError();
@@ -245,6 +241,7 @@ export function registerRoute(
           message: 'invite has already been consumed'
         });
       }
+      if (err instanceof InviteExpiredError) return expired();
       if (
         err instanceof KidTakenError ||
         (named !== null && (err as { code?: unknown } | null)?.code === 'unique_violation')
@@ -266,6 +263,26 @@ export function registerRoute(
       capabilities: responseCapabilities
     });
   };
+}
+
+/** Whether an invite row's `expiresAt` is missing, unreadable or not after `at`. */
+function inviteExpired(invite: Record<string, unknown> | null, at: Date): boolean {
+  const expiresAt = invite?.expiresAt;
+  const expires =
+    expiresAt instanceof Date
+      ? expiresAt.getTime()
+      : typeof expiresAt === 'string'
+        ? new Date(expiresAt).getTime()
+        : Number.NaN;
+  return !(expires > at.getTime());
+}
+
+/** Aborts the register tx when the invite expired before it was consumed; surfaces as a 410. */
+class InviteExpiredError extends Error {
+  override readonly name = 'InviteExpiredError';
+  constructor() {
+    super('invite expired');
+  }
 }
 
 /** Sentinel that aborts the register tx on a lost race; surfaces as a 409. */

@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Fixed
+
+- **An invite voided while it is being redeemed no longer mints a key.** `/register` checked the invite's expiry before its transaction and consumed it on `consumedAt` alone, so an invite whose `expiresAt` was moved to the past in between still registered. The expiry is now checked again on the consumed row inside the transaction, and the request gets 410 `invite_expired` with nothing written.
+
 ## 1.3.6 (2026-12-21)
 
 ### Fixed
