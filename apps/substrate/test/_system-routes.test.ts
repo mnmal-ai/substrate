@@ -27,7 +27,7 @@ import {
 import { MemoryDataset } from '@mnmal-ai/substrate-dataset-memory';
 import { MemorySubstrateServer } from '@mnmal-ai/substrate-server-memory';
 import type { PackEnvelope, SubstrateResponse } from '@mnmal-ai/substrate-types';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fixturePlugin } from './_fixtures/fixture-plugin.js';
 
 const ADMIN_CAP = 'admin';
@@ -476,6 +476,29 @@ describe('POST /substrate/v1/_system/register — happy path + validation', () =
     });
     expect(res.status).toBe(410);
     expect(jsonBody<{ code: string }>(res).code).toBe('invite_expired');
+  });
+
+  it('invite voided after the expiry check, before the transaction → 410, no key', async () => {
+    ctx = await mkServer();
+    const code = await mintInvite(ctx);
+    const ds = ctx.substrateDataset;
+    const withTransaction = ds.withTransaction.bind(ds);
+    vi.spyOn(ds, 'withTransaction').mockImplementationOnce(async (fn) => {
+      await ds.conditionalUpdate(INVITE_TYPE, inviteRowId(code), {}, { expiresAt: new Date(0) });
+      return withTransaction(fn);
+    });
+    const { publicKeyPem } = edPem();
+    const res = await post(ctx, '/substrate/v1/_system/register', {
+      code,
+      publicKey: publicKeyPem,
+      keyName: 'raced',
+      algorithm: 'EdDSA'
+    });
+    expect(res.status).toBe(410);
+    expect(jsonBody<{ code: string }>(res).code).toBe('invite_expired');
+    expect((await ds.read(KEY_TYPE, { where: { name: { eq: 'raced' } } })).rows).toHaveLength(0);
+    const invite = (await ds.read(INVITE_TYPE, { id: inviteRowId(code) })).rows[0];
+    expect(invite?.consumedAt ?? null).toBeNull();
   });
 
   it('algorithm mismatches PEM type → 400 algorithm_key_mismatch', async () => {
