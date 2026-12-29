@@ -6,7 +6,7 @@ Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
 ### Added
 
-- **A key can mint invites without holding admin.** A key that holds `mutate` and the new `substrate.invite` capability on `_system` may call `POST /substrate/v1/_system/invites` (or `createInvite`) and nothing else there: it cannot read, change or delete invites, or touch keys. Its invite must grant no more than the key's own grant, must not name `_system` or confer admin or `substrate.invite`, and must expire within 24 hours; anything wider is refused 403 `invite_exceeds_grant`. Register one with `--ns '_system:mutate+substrate.invite,<namespaces>'`, and set `SUBSTRATE_AGENT_CAPABILITIES=read,mutate,substrate.invite` on its client so its tokens claim the capability. Admin keys mint as before.
+- **A key can mint invites without holding admin.** A key that holds `mutate` and the new `substrate.invite` capability on `_system` may call `POST /substrate/v1/_system/invites` (or `createInvite`) and nothing else there: it cannot read, change or delete invites, or touch keys. Its invite must grant no more than the key's own grant, must not name `_system` or `*` or confer admin or `substrate.invite`, must not name a kid that any key has held before, and must expire within 24 hours; anything wider is refused 403 `invite_exceeds_grant`. Register one with `--ns '_system:mutate+substrate.invite,<namespaces>'`, and set `SUBSTRATE_AGENT_CAPABILITIES=read,mutate,substrate.invite` on its client so its tokens claim the capability. Admin keys mint as before.
 
 ### Changed
 

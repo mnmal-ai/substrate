@@ -340,6 +340,33 @@ describe('POST /substrate/v1/_system/invites — a substrate.invite key without 
     expect(await invites(ctx)).toHaveLength(0);
   });
 
+  it('a wildcard holder mints a named namespace, never the wildcard', async () => {
+    ctx = await mkServer();
+    const headers = await inviter(ctx, ['*:read+mutate+substrate.invite']);
+    const wide = await post(ctx, INVITES, { namespaces: ['*'], capabilities: ['read'] }, headers);
+    expect(wide.status).toBe(403);
+    expect(jsonBody<{ code: string }>(wide).code).toBe('invite_exceeds_grant');
+    expect(await invites(ctx)).toHaveLength(0);
+    const named = await post(
+      ctx,
+      INVITES,
+      { namespaces: ['default'], capabilities: ['read'] },
+      headers
+    );
+    expect(named.status).toBe(201);
+  });
+
+  it('refuses a kid that a revoked key once held; an admin may reissue it', async () => {
+    ctx = await mkServer();
+    await seedKey(ctx, 'gone@host-a', true);
+    const body = { namespaces: ['default'], capabilities: ['read'], kid: 'gone@host-a' };
+    const res = await post(ctx, INVITES, body, await inviter(ctx));
+    expect(res.status).toBe(403);
+    expect(jsonBody<{ code: string }>(res).code).toBe('invite_exceeds_grant');
+    expect(await invites(ctx)).toHaveLength(0);
+    expect((await postAdmin(ctx, INVITES, body)).status).toBe(201);
+  });
+
   it('_system mutate without the capability → 403', async () => {
     ctx = await mkServer();
     const res = await post(

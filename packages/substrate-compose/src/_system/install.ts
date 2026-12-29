@@ -854,13 +854,14 @@ export async function installSystemNamespace(
   };
   // What a caller holding `substrate.invite` but not admin may mint. An identity
   // with no grant claim is a direct call or the system actor, and is not held to it.
+  // Returns whether the caller is such a holder.
   const assertDelegatedInvite = (
     ctx: RequestContext,
     row: Record<string, unknown>,
     allowAdmin: unknown
-  ): void => {
+  ): boolean => {
     const held = grantOf(ctx.identity);
-    if (held === null || grantedIn(held, SYSTEM_NAMESPACE).includes(adminCapability)) return;
+    if (held === null || grantedIn(held, SYSTEM_NAMESPACE).includes(adminCapability)) return false;
     const refuse = (message: string): never => {
       throw new ResolverFrameError('invite_exceeds_grant', message);
     };
@@ -869,10 +870,12 @@ export async function installSystemNamespace(
     if (
       allowAdmin === true ||
       wanted.has(SYSTEM_NAMESPACE) ||
+      // A wildcard reaches `_system` without naming it.
+      wanted.has('*') ||
       caps.some((c) => c.has(adminCapability) || c.has(INVITE_CAPABILITY))
     ) {
       refuse(
-        `a key without '${adminCapability}' cannot mint an invite that names '${SYSTEM_NAMESPACE}' or confers '${adminCapability}' or '${INVITE_CAPABILITY}'`
+        `a key without '${adminCapability}' cannot mint an invite that names '${SYSTEM_NAMESPACE}' or '*', or confers '${adminCapability}' or '${INVITE_CAPABILITY}'`
       );
     }
     const extra = newlyGrantedPairs(
@@ -889,20 +892,33 @@ export async function installSystemNamespace(
         `an invite minted without '${adminCapability}' must expire within ${DELEGATED_INVITE_MAX_TTL_MS}ms (24 hours)`
       );
     }
+    return true;
   };
   const inviteInterceptors: Record<string, (base: AutoCrudResolver) => AutoCrudResolver> = {
     createInvite: (base) => async (ctx: RequestContext, args: ResolverArgs) => {
       const { allowAdmin, ...params } = args.params ?? {};
       assertInviteGrant(params, allowAdmin);
-      assertDelegatedInvite(ctx, params, allowAdmin);
+      const delegated = assertDelegatedInvite(ctx, params, allowAdmin);
       if (params.kid != null) {
         const problem = kidProblem(params.kid);
         if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
+        const holders = (
+          delegated
+            ? (await (args.dataset ?? opts.dataset).read(KEY_TYPE, { includeDeleted: true })).rows
+            : await keysFor(args)
+        ).filter((r) => r.kid === params.kid);
         // Redeeming would be refused, so the invite is not minted.
-        if ((await keysFor(args)).some((r) => r.kid === params.kid && isLive(r))) {
+        if (holders.some(isLive)) {
           throw new ResolverFrameError(
             'kid_already_live',
             `kid '${String(params.kid)}' is already registered and live — rotate or revoke it before inviting it`
+          );
+        }
+        // A name that a key once held carries that key's history; only an admin reissues it.
+        if (delegated && holders.length > 0) {
+          throw new ResolverFrameError(
+            'invite_exceeds_grant',
+            `kid '${String(params.kid)}' has been registered before; only a key with '${adminCapability}' may reissue it`
           );
         }
       }
