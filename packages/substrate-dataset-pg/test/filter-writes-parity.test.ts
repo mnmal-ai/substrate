@@ -565,10 +565,13 @@ describe('updateMany / deleteMany: memory vs pg through Engine', () => {
     });
   });
 
-  it.skipIf(POSTGRES_URL === undefined)(
-    'row changed by a concurrent writer to no longer match is not updated',
-    async () => {
-      const s = await stack('pg', fresh());
+  it.skipIf(POSTGRES_URL === undefined).each<[string, Policy | undefined]>([
+    ['no policy', undefined],
+    ['a policy', () => ({ allow: true })]
+  ])(
+    'row changed by a concurrent writer to no longer match is not updated (type with %s)',
+    async (_label, policy) => {
+      const s = await stack('pg', fresh(), policy);
       await s.seed(items(3));
       // Its own client, so the engine's pool is untouched.
       const blocker = postgres(POSTGRES_URL as string, { max: 1, onnotice: () => {} });
