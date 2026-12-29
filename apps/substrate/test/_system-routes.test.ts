@@ -501,7 +501,7 @@ async function seedKey(ctx: Ctx, kid: string, revoked = false): Promise<void> {
         publicKey: edPem().publicKeyPem,
         namespaces: 'default',
         capabilities: 'read',
-        revokedAt: revoked ? new Date() : null
+        revokedAt: revoked ? at : null
       }
     ],
     { identity: { kind: 'system', id: 'test' }, now: at }
@@ -1013,7 +1013,22 @@ describe('POST /substrate/v1/_system/register — a named invite', () => {
     expect(await liveKeys(ctx, NAMED)).toHaveLength(0);
 
     // A fresh invite, minted after the revoke, reissues the kid.
+    await new Promise((r) => setTimeout(r, 5));
     expect((await redeem(ctx, await named(ctx))).status).toBe(201);
+  });
+
+  it('a revoked key brought back in place after the mint, then revoked again → 409 invite_superseded', async () => {
+    ctx = await mkServer();
+    await seedKey(ctx, NAMED, true);
+    const code = await named(ctx);
+    // Same row, so its creation time still predates the mint.
+    const row = (await ctx.substrateDataset.read(KEY_TYPE, { where: { kid: { eq: NAMED } } }))
+      .rows[0];
+    await ctx.substrateDataset.write(KEY_TYPE, [{ ...row, revokedAt: null }]);
+    await ctx.substrateDataset.write(KEY_TYPE, [{ ...row, revokedAt: new Date() }]);
+    const res = await redeem(ctx, code);
+    expect(res.status).toBe(409);
+    expect(jsonBody<{ code: string }>(res).code).toBe('invite_superseded');
   });
 
   it('whose kid is held only by a revoked key → 201', async () => {

@@ -162,11 +162,12 @@ export function registerRoute(
       (await ds.read(KEY_TYPE, { where: { kid: { eq: kid } }, includeDeleted: true })).rows;
     const live = (r: Record<string, unknown>): boolean =>
       r.revokedAt == null && r._deletedAt == null;
-    // A named invite stands for the kid as it was at mint. A key registered for the kid
-    // since then, even one revoked or deleted again, has used the name up.
-    const mintedAt = createdMs(invite);
+    // A named invite stands for the kid as it was at mint, when no key for it was live. A key
+    // row created, changed, revoked or deleted since then means the name has been used. Written
+    // so an unreadable time on either side counts as used.
+    const mintedAt = stampMs((invite._metadata as { createdAt?: unknown } | undefined)?.createdAt);
     const superseded = (keys: Array<Record<string, unknown>>): boolean =>
-      keys.some((r) => createdMs(r) >= mintedAt);
+      keys.some((r) => !(lastTouchedMs(r) < mintedAt));
     const inviteSuperseded = (): SubstrateResponse =>
       jsonResponse(409, {
         code: 'invite_superseded',
@@ -312,10 +313,18 @@ class InviteSupersededError extends Error {
   }
 }
 
-/** A row's creation time in ms, or NaN when it carries none (which compares false). */
-function createdMs(row: Record<string, unknown>): number {
-  const at = (row._metadata as { createdAt?: unknown } | undefined)?.createdAt;
+/** A stored time in ms, or NaN when it is missing or unreadable. */
+function stampMs(at: unknown): number {
   return at instanceof Date ? at.getTime() : typeof at === 'string' ? Date.parse(at) : Number.NaN;
+}
+
+/** The latest of a key row's created, updated, revoked and deleted times, or NaN with none. */
+function lastTouchedMs(row: Record<string, unknown>): number {
+  const meta = row._metadata as { createdAt?: unknown; updatedAt?: unknown } | undefined;
+  const stamps = [meta?.createdAt, meta?.updatedAt, row.revokedAt, row._deletedAt]
+    .map(stampMs)
+    .filter((n) => !Number.isNaN(n));
+  return stamps.length === 0 ? Number.NaN : Math.max(...stamps);
 }
 
 /** Sentinel that aborts the register tx on a lost race; surfaces as a 409. */
