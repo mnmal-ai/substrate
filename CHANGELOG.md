@@ -8,6 +8,10 @@ Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
 - **A named invite stops redeeming once a key has been registered for its kid after the mint.** `/register` only checked that the kid was not live, so an older invite for a kid redeemed again after that kid's key was revoked: with two invites for one kid, revoking the first one's key let the second bring the kid back. Such an invite is now refused 409 `invite_superseded` and stays unconsumed; mint a new invite to reissue the kid. An invite minted after the last key for its kid was registered redeems as before.
 
+### Fixed
+
+- **`updateMany` and `deleteMany` on a type with a policy test the filter again at the write.** They read the matches, ran the policy, then wrote those rows by id, so a row another writer moved out of the filter in between was still written: two concurrent calls with `where: { id, revision }` both returned `count: 1`. The write now tests `where` on each row under its lock, as it already did on a type with no policy, and the later call returns `count: 0`.
+
 ## 1.3.8 (2026-12-28)
 
 ### Added

@@ -11,8 +11,8 @@
  *   policy runs once per matched row with `{ id, ...set }` (`{ id }` for a
  *   delete), as `update<T>` / `delete<T>` would run it. Any deny refuses the
  *   frame; a row filter drops the rows the caller cannot see. The write is
- *   then by those ids: one `patchRows` (constant text, locks in id order), or
- *   `deleteRows` (restrict gate, then one `tombstone`).
+ *   the same one statement, with `where` narrowed to those ids, so `where`
+ *   is tested again on each row under its lock.
  *
  * Neither is served while a plugin has replaced its single-row counterpart
  * (`update<T>` / `delete<T>`): the custom logic there would be bypassed.
@@ -41,7 +41,7 @@ import {
   isBatchElementError,
   ResolverFrameError
 } from '@mnmal-ai/substrate-types';
-import { assertNoRestrictEdges, deleteRows } from '../delete.js';
+import { assertNoRestrictEdges } from '../delete.js';
 import { preparePatch } from './autocrud-update.js';
 import { type BatchResolverOptions, runPostWrite } from './batch.js';
 import { syncCrossRefEdges } from './crossref-edge-sync.js';
@@ -105,25 +105,15 @@ export function updateManyResolver(
     }
     const actor = resolveIdentity(ctx);
     const { maxMatch, idsCap } = args.filterWriteLimits ?? DEFAULT_FILTER_WRITE_LIMITS;
-    let rows: Row[];
-    if (policy === undefined) {
-      const updateWhere = ds.updateWhere?.bind(ds);
-      if (updateWhere === undefined) throw unsupported(op, ds);
-      ({ rows } = await updateWhere(typeName, where, set, { maxMatch, actor, now: ctx.now }));
-    } else {
+    const updateWhere = ds.updateWhere?.bind(ds);
+    if (updateWhere === undefined) throw unsupported(op, ds);
+    let target = where;
+    if (policy !== undefined) {
       const kept = await policyKept(ctx, args, ds, typeName, where, policy, maxMatch, set);
-      // shortcut: a row a concurrent writer moves out of the filter between
-      // the read and this by-id write is still written, as sequential per-row
-      // updates under READ COMMITTED would; lock in the read once `read`
-      // grows a lock option.
-      const patched = await ds.patchRows(
-        typeName,
-        kept.map((r) => ({ id: r.id, patch: set })),
-        actor,
-        ctx.now
-      );
-      rows = patched.filter((r): r is Row => r !== null);
+      if (kept.length === 0) return resultOf([], idsCap);
+      target = keptStillMatching(where, kept);
     }
+    const { rows } = await updateWhere(typeName, target, set, { maxMatch, actor, now: ctx.now });
 
     await syncCrossRefEdges(
       args.edges ?? edges,
@@ -159,35 +149,22 @@ export function deleteManyResolver(
     const edgeStore = args.edges ?? edges;
     const where = whereOf(op, args.params);
     const { maxMatch, idsCap } = args.filterWriteLimits ?? DEFAULT_FILTER_WRITE_LIMITS;
-    let rows: Row[];
-    if (policy === undefined) {
-      const deleteWhere = ds.deleteWhere?.bind(ds);
-      if (deleteWhere === undefined) throw unsupported(op, ds);
-      ({ rows } = await deleteWhere(typeName, where, { maxMatch }));
-      // The ids are known only once the statement ran, so the gate follows it.
-      // Relies on the engine's transaction: a blocked row throws and rolls the tombstones back.
-      await assertNoRestrictEdges(
-        edgeStore,
-        { ns: ds.namespace, type: typeName },
-        rows.map((r) => r.id)
-      );
-    } else {
+    const deleteWhere = ds.deleteWhere?.bind(ds);
+    if (deleteWhere === undefined) throw unsupported(op, ds);
+    let target = where;
+    if (policy !== undefined) {
       const kept = await policyKept(ctx, args, ds, typeName, where, policy, maxMatch, {});
-      // shortcut: as for updateMany's policy path, a row moved out of the
-      // filter after the read is still deleted; lock in the read once `read`
-      // grows a lock option.
-      const done = new Set(
-        (
-          await deleteRows({
-            dataset: ds,
-            edges: edgeStore,
-            type: typeName,
-            ids: kept.map((r) => r.id)
-          })
-        ).map(String)
-      );
-      rows = kept.filter((r) => done.has(String(r.id)));
+      if (kept.length === 0) return resultOf([], idsCap);
+      target = keptStillMatching(where, kept);
     }
+    const { rows } = await deleteWhere(typeName, target, { maxMatch });
+    // The ids are known only once the statement ran, so the gate follows it.
+    // Relies on the engine's transaction: a blocked row throws and rolls the tombstones back.
+    await assertNoRestrictEdges(
+      edgeStore,
+      { ns: ds.namespace, type: typeName },
+      rows.map((r) => r.id)
+    );
     for (const row of rows) {
       // §5.4: the pre-tombstone snapshot, as delete<T> emits.
       args.onWrite?.({ ns: ds.namespace, type: typeName, id: row.id, operation: 'delete', row });
@@ -246,6 +223,15 @@ async function policyKept(
     cursor = page.hasMore ? page.nextCursor : undefined;
   } while (cursor !== undefined);
   return kept;
+}
+
+/**
+ * `where` narrowed to the rows the policy kept. The write tests it on each row
+ * under the row's lock, so a kept row a concurrent writer moved out of `where`
+ * is left alone, and a row that moved into it since is not written unseen.
+ */
+function keptStillMatching(where: WhereClause, kept: readonly Row[]): WhereClause {
+  return { AND: [where, { id: { in: kept.map((r) => r.id) } }] };
 }
 
 function replaced(op: string, single: string): ResolverFrameError {

@@ -242,3 +242,72 @@ describe('X and ManyX in one namespace', () => {
     ).toThrow(AutoCrudNameCollisionError);
   });
 });
+
+describe('by filter on a type with a policy', () => {
+  /** A dataset whose read is followed by another writer closing row `a`. */
+  async function raced() {
+    const dataset = new MemoryDataset({ namespace: 'app' });
+    const edges = new MemoryEdgesStore({ now: () => NOW });
+    const registry = new Registry();
+    installAutoCrud(registry, 'Item', dataset, edges, {
+      fields: ITEM,
+      policy: () => ({ allow: true })
+    });
+    await dataset.write('Item', [
+      { id: 'a', title: 'a', status: 'open' },
+      { id: 'b', title: 'b', status: 'open' }
+    ]);
+    const read = dataset.read.bind(dataset);
+    let raced = false;
+    dataset.read = async (type, opts) => {
+      const page = await read(type, opts);
+      if (!raced) {
+        raced = true;
+        await dataset.write('Item', [{ id: 'a', status: 'closed' }]);
+      }
+      return page;
+    };
+    const call = (name: string, verb: 'update' | 'delete') => {
+      const entry = registry.get(name);
+      if (entry === undefined) throw new Error(`${name} not registered`);
+      return entry.resolver(ctx(verb), {
+        dataset,
+        edges,
+        params: { where: { status: { eq: 'open' } }, set: { title: 'z' } }
+      });
+    };
+    const titles = async () =>
+      (await dataset.read('Item', { includeDeleted: true })).rows.map((r) => [
+        r.id,
+        r.title,
+        r._deletedAt == null
+      ]);
+    return { call, titles };
+  }
+
+  it('updateMany leaves a row another writer moved out of the filter after the read', async () => {
+    const { call, titles } = await raced();
+    expect(await call('updateManyItem', 'update')).toEqual({
+      count: 1,
+      ids: ['b'],
+      idsTruncated: false
+    });
+    expect(await titles()).toEqual([
+      ['a', 'a', true],
+      ['b', 'z', true]
+    ]);
+  });
+
+  it('deleteMany leaves a row another writer moved out of the filter after the read', async () => {
+    const { call, titles } = await raced();
+    expect(await call('deleteManyItem', 'delete')).toEqual({
+      count: 1,
+      ids: ['b'],
+      idsTruncated: false
+    });
+    expect(await titles()).toEqual([
+      ['a', 'a', true],
+      ['b', 'b', false]
+    ]);
+  });
+});
