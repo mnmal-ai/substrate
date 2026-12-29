@@ -905,6 +905,22 @@ export async function installSystemNamespace(
         if (params.kid != null) {
           const problem = kidProblem(params.kid);
           if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
+          // A second invite for the kid would outlive the first one's key being revoked.
+          // Read before the keys: a redemption that commits in between then shows as a key.
+          if (delegated) {
+            const pending = (await (args.dataset ?? opts.dataset).read(INVITE_TYPE, {})).rows.some(
+              (r) =>
+                r.kid === params.kid &&
+                r.consumedAt == null &&
+                new Date(r.expiresAt as string | Date).getTime() > ctx.now.getTime()
+            );
+            if (pending) {
+              throw new ResolverFrameError(
+                'kid_invite_pending',
+                `kid '${String(params.kid)}' already has an unredeemed invite; wait for it to expire, or have a key with '${adminCapability}' delete it`
+              );
+            }
+          }
           const holders = (
             delegated
               ? (await (args.dataset ?? opts.dataset).read(KEY_TYPE, { includeDeleted: true })).rows
@@ -923,21 +939,6 @@ export async function installSystemNamespace(
               'invite_exceeds_grant',
               `kid '${String(params.kid)}' has been registered before; only a key with '${adminCapability}' may reissue it`
             );
-          }
-          // A second invite for the kid would outlive the first one's key being revoked.
-          if (delegated) {
-            const pending = (await (args.dataset ?? opts.dataset).read(INVITE_TYPE, {})).rows.some(
-              (r) =>
-                r.kid === params.kid &&
-                r.consumedAt == null &&
-                new Date(r.expiresAt as string | Date).getTime() > ctx.now.getTime()
-            );
-            if (pending) {
-              throw new ResolverFrameError(
-                'kid_invite_pending',
-                `kid '${String(params.kid)}' already has an unredeemed invite; wait for it to expire, or have a key with '${adminCapability}' delete it`
-              );
-            }
           }
         }
         const result = await base(ctx, { ...args, params });
