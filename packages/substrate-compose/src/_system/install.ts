@@ -36,6 +36,7 @@
 import { ResolverFrameError } from '@mnmal-ai/substrate-core';
 import {
   algorithmOfKey,
+  allowVerbs,
   and,
   decodeList,
   denyVerbs,
@@ -46,7 +47,9 @@ import {
   KEY_ROW_ALGORITHMS,
   keyFingerprint,
   keyMatchesAlgorithm,
+  newlyGrantedPairs,
   or,
+  parseGrantEntries,
   requireCapability,
   requireNamespace
 } from '@mnmal-ai/substrate-policy';
@@ -63,7 +66,7 @@ import type {
   Row,
   WriteRow
 } from '@mnmal-ai/substrate-types';
-import { createKeyedMutex } from '@mnmal-ai/substrate-types';
+import { createKeyedMutex, grantedIn, grantOf } from '@mnmal-ai/substrate-types';
 import type { StoreProfileName } from '../advisor/profiles.js';
 import { type CreateKeyRegistryOptions, createKeyRegistry, type KeyRegistry } from './registry.js';
 import {
@@ -96,6 +99,15 @@ import {
 
 /** The capability that changes indexes: the store profile and index recommendations. */
 export const INDEX_CAPABILITY = 'substrate.index';
+
+/**
+ * Capability that, held on `_system` without admin, allows `createInvite` and
+ * nothing else there: an invite no wider than the caller's own grant.
+ */
+export const INVITE_CAPABILITY = 'substrate.invite';
+
+/** Longest life of an invite minted under {@link INVITE_CAPABILITY}. */
+export const DELEGATED_INVITE_MAX_TTL_MS = 86_400_000;
 
 /** Advisory-lock key held by key writes that can remove an admin. */
 const KEY_WRITE_LOCK = 'substrate-system:key-write';
@@ -840,40 +852,114 @@ export async function installSystemNamespace(
     );
     if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
   };
+  // What a caller holding `substrate.invite` but not admin may mint. An identity
+  // with no grant claim is a direct call or the system actor, and is not held to it.
+  // Returns whether the caller is such a holder.
+  const assertDelegatedInvite = (
+    ctx: RequestContext,
+    row: Record<string, unknown>,
+    allowAdmin: unknown
+  ): boolean => {
+    const held = grantOf(ctx.identity);
+    if (held === null || grantedIn(held, SYSTEM_NAMESPACE).includes(adminCapability)) return false;
+    const refuse = (message: string): never => {
+      throw new ResolverFrameError('invite_exceeds_grant', message);
+    };
+    const wanted = parseGrantEntries(decodeList(row.namespaces), decodeList(row.capabilities));
+    const caps = [...wanted.values()];
+    if (
+      allowAdmin === true ||
+      wanted.has(SYSTEM_NAMESPACE) ||
+      // A wildcard reaches `_system` without naming it.
+      wanted.has('*') ||
+      caps.some((c) => c.has(adminCapability) || c.has(INVITE_CAPABILITY))
+    ) {
+      refuse(
+        `a key without '${adminCapability}' cannot mint an invite that names '${SYSTEM_NAMESPACE}' or '*', or confers '${adminCapability}' or '${INVITE_CAPABILITY}'`
+      );
+    }
+    const extra = newlyGrantedPairs(
+      held,
+      Object.fromEntries([...wanted].map(([ns, c]) => [ns, [...c]]))
+    );
+    if (extra.length > 0) {
+      refuse(`the invite grants what the minting key does not hold: ${extra.join(', ')}`);
+    }
+    const expires = new Date(row.expiresAt as string | Date).getTime();
+    // Written so a missing or unreadable expiry is refused too.
+    if (!(expires - ctx.now.getTime() <= DELEGATED_INVITE_MAX_TTL_MS)) {
+      refuse(
+        `an invite minted without '${adminCapability}' must expire within ${DELEGATED_INVITE_MAX_TTL_MS}ms (24 hours)`
+      );
+    }
+    return true;
+  };
   const inviteInterceptors: Record<string, (base: AutoCrudResolver) => AutoCrudResolver> = {
-    createInvite: (base) => async (ctx: RequestContext, args: ResolverArgs) => {
-      const { allowAdmin, ...params } = args.params ?? {};
-      assertInviteGrant(params, allowAdmin);
-      if (params.kid != null) {
-        const problem = kidProblem(params.kid);
-        if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
-        // Redeeming would be refused, so the invite is not minted.
-        if ((await keysFor(args)).some((r) => r.kid === params.kid && isLive(r))) {
-          throw new ResolverFrameError(
-            'kid_already_live',
-            `kid '${String(params.kid)}' is already registered and live — rotate or revoke it before inviting it`
-          );
+    // Under the key-write lock, so the kid checks below hold against a
+    // concurrent mint or key write.
+    createInvite: (base) =>
+      lockedKeyWrite(async (ctx: RequestContext, args: ResolverArgs) => {
+        const { allowAdmin, ...params } = args.params ?? {};
+        assertInviteGrant(params, allowAdmin);
+        const delegated = assertDelegatedInvite(ctx, params, allowAdmin);
+        if (params.kid != null) {
+          const problem = kidProblem(params.kid);
+          if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
+          // A second invite for the kid would outlive the first one's key being revoked.
+          // Read before the keys: a redemption that commits in between then shows as a key.
+          if (delegated) {
+            const pending = (await (args.dataset ?? opts.dataset).read(INVITE_TYPE, {})).rows.some(
+              (r) =>
+                r.kid === params.kid &&
+                r.consumedAt == null &&
+                new Date(r.expiresAt as string | Date).getTime() > ctx.now.getTime()
+            );
+            if (pending) {
+              throw new ResolverFrameError(
+                'kid_invite_pending',
+                `kid '${String(params.kid)}' already has an unredeemed invite; wait for it to expire, or have a key with '${adminCapability}' delete it`
+              );
+            }
+          }
+          const holders = (
+            delegated
+              ? (await (args.dataset ?? opts.dataset).read(KEY_TYPE, { includeDeleted: true })).rows
+              : await keysFor(args)
+          ).filter((r) => r.kid === params.kid);
+          // Redeeming would be refused, so the invite is not minted.
+          if (holders.some(isLive)) {
+            throw new ResolverFrameError(
+              'kid_already_live',
+              `kid '${String(params.kid)}' is already registered and live — rotate or revoke it before inviting it`
+            );
+          }
+          // A name that a key once held carries that key's history; only an admin reissues it.
+          if (delegated && holders.length > 0) {
+            throw new ResolverFrameError(
+              'invite_exceeds_grant',
+              `kid '${String(params.kid)}' has been registered before; only a key with '${adminCapability}' may reissue it`
+            );
+          }
         }
-      }
-      const result = await base(ctx, { ...args, params });
-      const inviteId = extractIdForInvalidation(result);
-      if (inviteId !== null) {
-        await emitAuditInTx(ctx, args, {
-          actorKid: resolveActorKid(ctx),
-          kind: 'invite_created',
-          targetKid: inviteId,
-          clientIp: ctx.clientIp,
-          details: {
-            capabilities: params.capabilities,
-            namespaces: params.namespaces,
-            expiresAt: params.expiresAt,
-            ...(params.kid != null ? { kid: params.kid } : {})
-          },
-          now: ctx.now
-        });
-      }
-      return result;
-    },
+        const result = await base(ctx, { ...args, params });
+        const inviteId = extractIdForInvalidation(result);
+        if (inviteId !== null) {
+          await emitAuditInTx(ctx, args, {
+            actorKid: resolveActorKid(ctx),
+            kind: 'invite_created',
+            targetKid: inviteId,
+            clientIp: ctx.clientIp,
+            details: {
+              capabilities: params.capabilities,
+              namespaces: params.namespaces,
+              expiresAt: params.expiresAt,
+              ...(params.kid != null ? { kid: params.kid } : {})
+            },
+            now: ctx.now
+          });
+        }
+        return result;
+      }),
     updateInvite: (base) => async (ctx: RequestContext, args: ResolverArgs) => {
       const { allowAdmin, ...params } = args.params ?? {};
       // An invite's name is fixed at mint.
@@ -909,9 +995,19 @@ export async function installSystemNamespace(
     }
   };
   const wrappedForSubstrateInvite = wrapRegistryMutations(opts.registry, inviteInterceptors);
+  // An admin does anything; a `substrate.invite` holder only creates, and the
+  // `createInvite` interceptor bounds what it creates.
+  const inviteGate: Policy = or(
+    adminGate,
+    and(
+      requireCapability(INVITE_CAPABILITY),
+      requireNamespace(SYSTEM_NAMESPACE),
+      allowVerbs(['create'])
+    )
+  );
   installAutoCrud(wrappedForSubstrateInvite, INVITE_TYPE, opts.dataset, opts.edges, {
     fields: INVITE_DEF.fields,
-    policy: adminGate,
+    policy: inviteGate,
     purgeable: true,
     adminCapability
   });

@@ -384,7 +384,7 @@ policy requires an authenticated identity for writes:
 | `POST /substrate/v1/mutate`, `open/create<Type> {}` | **200** `missing_required_field` | 200 `missing_required_field` |
 | `POST /substrate/v1/mutate`, `strict/create<Type> {}` | **200** `policy_denied` (writes require an authenticated identity; reads stay open) | 200 `missing_required_field` |
 | `POST /substrate/v1/subscribe` | **200**, `snapshot` frame | 200 |
-| `POST /substrate/v1/_system/invites` | 401 | 403 `{required:"admin", have:["read","mutate"]}` |
+| `POST /substrate/v1/_system/invites` | 401 | 403 `policy_denied` (needs admin or `substrate.invite` on `_system`) |
 
 Read the two mutate rows together: same route, same verb, same anonymous
 caller, differing only in the namespace. The route gate (`withAuth` under

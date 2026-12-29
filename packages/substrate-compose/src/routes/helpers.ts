@@ -338,6 +338,7 @@ export function refusalStatus(code: string): 400 | 403 | 409 | 422 | 500 {
     case 'policy_denied':
     case 'unauthorized_namespace':
     case 'unauthorized_capability':
+    case 'invite_exceeds_grant':
       return 403;
     case 'key_not_live':
       return 409;

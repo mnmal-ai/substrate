@@ -29,7 +29,9 @@ export {
 export {
   type AuditEmitInput,
   buildAuditRow,
+  DELEGATED_INVITE_MAX_TTL_MS,
   INDEX_CAPABILITY,
+  INVITE_CAPABILITY,
   type InstalledSystemNamespace,
   type InstallSystemNamespaceOptions,
   installSystemNamespace,
