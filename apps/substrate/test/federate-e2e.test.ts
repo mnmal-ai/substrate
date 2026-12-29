@@ -36,6 +36,7 @@ import { MemorySubstrateServer } from '@mnmal-ai/substrate-server-memory';
 import type { SubstrateResponse } from '@mnmal-ai/substrate-types';
 import postgres, { type Sql } from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { runRevoke } from '../src/admin/commands/revoke.js';
 import { openPgDataset } from '../src/admin/dataset.js';
 import { runEnroll } from '../src/cli/federate/enroll.js';
 import type { HttpJsonFn } from '../src/cli/federate/http.js';
@@ -143,6 +144,17 @@ describe.skipIf(!POSTGRES_URL)('federation enrollment end to end', () => {
     ).rejects.toThrow(/already registered and live/);
     expect(existsSync(lateKey)).toBe(false);
     await expect(enroll()).rejects.toThrow(/kid_already_live/);
+
+    // A key was registered for the kid after the second invite's mint, so revoking
+    // that key does not bring the invite back.
+    await runRevoke(kid, { SUBSTRATE_DATABASE_URL: POSTGRES_URL as string }, openPgDataset);
+    await expect(
+      runJoin(
+        { token: second.token, name: 'named-c', keyOut: lateKey },
+        { httpJson: inject, hostname: () => 'caller-host' }
+      )
+    ).rejects.toThrow(/no longer redeems/);
+    expect(existsSync(lateKey)).toBe(false);
   });
 
   it('mints, redeems, scopes the key to the invite, and refuses a replay', async () => {
