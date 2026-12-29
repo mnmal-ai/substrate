@@ -36,6 +36,7 @@
 import { ResolverFrameError } from '@mnmal-ai/substrate-core';
 import {
   algorithmOfKey,
+  allowVerbs,
   and,
   decodeList,
   denyVerbs,
@@ -46,7 +47,9 @@ import {
   KEY_ROW_ALGORITHMS,
   keyFingerprint,
   keyMatchesAlgorithm,
+  newlyGrantedPairs,
   or,
+  parseGrantEntries,
   requireCapability,
   requireNamespace
 } from '@mnmal-ai/substrate-policy';
@@ -63,7 +66,7 @@ import type {
   Row,
   WriteRow
 } from '@mnmal-ai/substrate-types';
-import { createKeyedMutex } from '@mnmal-ai/substrate-types';
+import { createKeyedMutex, grantedIn, grantOf } from '@mnmal-ai/substrate-types';
 import type { StoreProfileName } from '../advisor/profiles.js';
 import { type CreateKeyRegistryOptions, createKeyRegistry, type KeyRegistry } from './registry.js';
 import {
@@ -96,6 +99,15 @@ import {
 
 /** The capability that changes indexes: the store profile and index recommendations. */
 export const INDEX_CAPABILITY = 'substrate.index';
+
+/**
+ * Capability that, held on `_system` without admin, allows `createInvite` and
+ * nothing else there: an invite no wider than the caller's own grant.
+ */
+export const INVITE_CAPABILITY = 'substrate.invite';
+
+/** Longest life of an invite minted under {@link INVITE_CAPABILITY}. */
+export const DELEGATED_INVITE_MAX_TTL_MS = 86_400_000;
 
 /** Advisory-lock key held by key writes that can remove an admin. */
 const KEY_WRITE_LOCK = 'substrate-system:key-write';
@@ -840,10 +852,49 @@ export async function installSystemNamespace(
     );
     if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
   };
+  // What a caller holding `substrate.invite` but not admin may mint. An identity
+  // with no grant claim is a direct call or the system actor, and is not held to it.
+  const assertDelegatedInvite = (
+    ctx: RequestContext,
+    row: Record<string, unknown>,
+    allowAdmin: unknown
+  ): void => {
+    const held = grantOf(ctx.identity);
+    if (held === null || grantedIn(held, SYSTEM_NAMESPACE).includes(adminCapability)) return;
+    const refuse = (message: string): never => {
+      throw new ResolverFrameError('invite_exceeds_grant', message);
+    };
+    const wanted = parseGrantEntries(decodeList(row.namespaces), decodeList(row.capabilities));
+    const caps = [...wanted.values()];
+    if (
+      allowAdmin === true ||
+      wanted.has(SYSTEM_NAMESPACE) ||
+      caps.some((c) => c.has(adminCapability) || c.has(INVITE_CAPABILITY))
+    ) {
+      refuse(
+        `a key without '${adminCapability}' cannot mint an invite that names '${SYSTEM_NAMESPACE}' or confers '${adminCapability}' or '${INVITE_CAPABILITY}'`
+      );
+    }
+    const extra = newlyGrantedPairs(
+      held,
+      Object.fromEntries([...wanted].map(([ns, c]) => [ns, [...c]]))
+    );
+    if (extra.length > 0) {
+      refuse(`the invite grants what the minting key does not hold: ${extra.join(', ')}`);
+    }
+    const expires = new Date(row.expiresAt as string | Date).getTime();
+    // Written so a missing or unreadable expiry is refused too.
+    if (!(expires - ctx.now.getTime() <= DELEGATED_INVITE_MAX_TTL_MS)) {
+      refuse(
+        `an invite minted without '${adminCapability}' must expire within ${DELEGATED_INVITE_MAX_TTL_MS}ms (24 hours)`
+      );
+    }
+  };
   const inviteInterceptors: Record<string, (base: AutoCrudResolver) => AutoCrudResolver> = {
     createInvite: (base) => async (ctx: RequestContext, args: ResolverArgs) => {
       const { allowAdmin, ...params } = args.params ?? {};
       assertInviteGrant(params, allowAdmin);
+      assertDelegatedInvite(ctx, params, allowAdmin);
       if (params.kid != null) {
         const problem = kidProblem(params.kid);
         if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
@@ -909,9 +960,19 @@ export async function installSystemNamespace(
     }
   };
   const wrappedForSubstrateInvite = wrapRegistryMutations(opts.registry, inviteInterceptors);
+  // An admin does anything; a `substrate.invite` holder only creates, and the
+  // `createInvite` interceptor bounds what it creates.
+  const inviteGate: Policy = or(
+    adminGate,
+    and(
+      requireCapability(INVITE_CAPABILITY),
+      requireNamespace(SYSTEM_NAMESPACE),
+      allowVerbs(['create'])
+    )
+  );
   installAutoCrud(wrappedForSubstrateInvite, INVITE_TYPE, opts.dataset, opts.edges, {
     fields: INVITE_DEF.fields,
-    policy: adminGate,
+    policy: inviteGate,
     purgeable: true,
     adminCapability
   });

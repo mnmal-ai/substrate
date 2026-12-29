@@ -2,6 +2,16 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Added
+
+- **A key can mint invites without holding admin.** A key that holds `mutate` and the new `substrate.invite` capability on `_system` may call `POST /substrate/v1/_system/invites` (or `createInvite`) and nothing else there: it cannot read, change or delete invites, or touch keys. Its invite must grant no more than the key's own grant, must not name `_system` or confer admin or `substrate.invite`, and must expire within 24 hours; anything wider is refused 403 `invite_exceeds_grant`. Register one with `--ns '_system:mutate+substrate.invite,<namespaces>'`, and set `SUBSTRATE_AGENT_CAPABILITIES=read,mutate,substrate.invite` on its client so its tokens claim the capability. Admin keys mint as before.
+
+### Changed
+
+- **A caller refused by `POST /substrate/v1/_system/invites` now gets 403 `policy_denied` or `unauthorized_namespace` with a message**, where it used to get `{ code: "forbidden", required: "admin" }`. The route asks only for `mutate`; the invite policy decides who may mint.
+
 ## 1.3.7 (2026-12-23)
 
 ### Fixed

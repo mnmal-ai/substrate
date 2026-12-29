@@ -266,6 +266,167 @@ describe('POST /substrate/v1/_system/invites', () => {
   });
 });
 
+describe('POST /substrate/v1/_system/invites — a substrate.invite key without admin', () => {
+  let ctx: Ctx | null = null;
+  afterEach(async () => {
+    if (ctx !== null) {
+      await ctx.composed.stop();
+      ctx = null;
+    }
+  });
+
+  const INVITES = '/substrate/v1/_system/invites';
+  /** Registers a key holding `namespaces` and returns headers signed by it. */
+  async function inviter(
+    c: Ctx,
+    namespaces: string[] = ['_system:mutate+substrate.invite', 'default']
+  ): Promise<Record<string, string>> {
+    const { publicKeyPem, privateKeyPem } = edPem();
+    const kid = `inviter-${namespaces.length}-${Math.random().toString(36).slice(2)}@host-a`;
+    const reg = await postAdmin(c, '/substrate/v1/_system/keys', {
+      kid,
+      publicKey: publicKeyPem,
+      algorithm: 'EdDSA',
+      namespaces,
+      capabilities: ['read', 'mutate']
+    });
+    expect(reg.status).toBe(201);
+    const token = signEdDSA(
+      {
+        sub: kid,
+        exp: Math.floor(Date.now() / 1000) + 60,
+        ns: ['*'],
+        capabilities: ['read', 'mutate', 'substrate.invite']
+      },
+      privateKeyPem,
+      { kid }
+    );
+    return { authorization: `Bearer ${token}` };
+  }
+  const invites = async (c: Ctx) => (await c.substrateDataset.read(INVITE_TYPE, {})).rows;
+
+  it('mints an invite inside its own grant → 201', async () => {
+    ctx = await mkServer();
+    const res = await post(
+      ctx,
+      INVITES,
+      { namespaces: ['default'], capabilities: ['read', 'mutate'], kid: 'new-agent@host-a' },
+      await inviter(ctx)
+    );
+    expect(res.status).toBe(201);
+    expect(await invites(ctx)).toHaveLength(1);
+  });
+
+  it.each([
+    ['another namespace', { namespaces: ['other'], capabilities: ['read'], allowUnknownNs: true }],
+    ['a capability it lacks', { namespaces: ['default:read+extra'], capabilities: ['read'] }],
+    ['every namespace', { namespaces: ['*'], capabilities: ['read'] }],
+    [
+      'its own mint capability',
+      { namespaces: ['_system:mutate+substrate.invite'], capabilities: ['read'] }
+    ],
+    ['plain _system mutate', { namespaces: ['_system:mutate'], capabilities: ['read'] }],
+    [
+      'admin, opted in',
+      { namespaces: ['default:read+admin'], capabilities: ['read'], allowAdmin: true }
+    ],
+    ['allowAdmin alone', { namespaces: ['default'], capabilities: ['read'], allowAdmin: true }],
+    ['a life over 24 hours', { namespaces: ['default'], capabilities: ['read'], ttlMs: 86_400_001 }]
+  ])('refuses an invite for %s → 403, nothing written', async (_label, body) => {
+    ctx = await mkServer();
+    const res = await post(ctx, INVITES, body, await inviter(ctx));
+    expect(res.status).toBe(403);
+    expect(jsonBody<{ code: string }>(res).code).toBe('invite_exceeds_grant');
+    expect(await invites(ctx)).toHaveLength(0);
+  });
+
+  it('_system mutate without the capability → 403', async () => {
+    ctx = await mkServer();
+    const res = await post(
+      ctx,
+      INVITES,
+      { namespaces: ['default'], capabilities: ['read'] },
+      await inviter(ctx, ['_system:mutate', 'default'])
+    );
+    expect(res.status).toBe(403);
+    expect(await invites(ctx)).toHaveLength(0);
+  });
+
+  it('reaches nothing else on _system: keys, and reading or changing invites', async () => {
+    ctx = await mkServer();
+    const minted = await post(
+      ctx,
+      INVITES,
+      { namespaces: ['default'], capabilities: ['read'] },
+      await inviter(ctx)
+    );
+    expect(minted.status).toBe(201);
+    const id = String((await invites(ctx))[0]?.id);
+
+    const list = await ctx.server.inject({
+      method: 'GET',
+      path: '/substrate/v1/_system/keys',
+      headers: await inviter(ctx)
+    });
+    expect(list.status).toBe(403);
+    const register = await post(
+      ctx,
+      '/substrate/v1/_system/keys',
+      {
+        kid: 'x@host-a',
+        publicKey: edPem().publicKeyPem,
+        namespaces: ['default'],
+        capabilities: ['read']
+      },
+      await inviter(ctx)
+    );
+    expect(register.status).toBe(403);
+
+    const frames: Array<[string, Record<string, unknown>]> = [
+      ['/substrate/v1/query', { '_system/Invite': { fields: { id: true } } }],
+      ['/substrate/v1/query', { '_system/Key': { fields: { id: true } } }],
+      [
+        '/substrate/v1/mutate',
+        { '_system/updateInvite': { params: { id, namespaces: '*' }, fields: { id: true } } }
+      ],
+      ['/substrate/v1/mutate', { '_system/deleteInvite': { params: { id }, fields: { id: true } } }]
+    ];
+    for (const [path, frame] of frames) {
+      const res = await post(ctx, path, frame, await inviter(ctx));
+      const out = jsonBody<{ data?: Record<string, unknown>; errors?: Array<{ code: string }> }>(
+        res
+      );
+      expect(out.errors?.[0]?.code, JSON.stringify(frame)).toMatch(
+        /^(policy_denied|unauthorized_)/
+      );
+      expect(Object.keys(out.data ?? {}), JSON.stringify(frame)).toHaveLength(0);
+    }
+    expect((await invites(ctx))[0]?.namespaces).toBe('default');
+  });
+
+  it('createInvite through plain mutate is held to the same bounds', async () => {
+    ctx = await mkServer();
+    const frame = (namespaces: string) => ({
+      '_system/createInvite': {
+        params: {
+          id: `inv-${namespaces}`,
+          namespaces,
+          capabilities: 'read',
+          expiresAt: new Date(Date.now() + 60_000).toISOString()
+        },
+        fields: { id: true }
+      }
+    });
+    const wide = await post(ctx, '/substrate/v1/mutate', frame('other'), await inviter(ctx));
+    expect(jsonBody<{ errors?: Array<{ code: string }> }>(wide).errors?.[0]?.code).toBe(
+      'invite_exceeds_grant'
+    );
+    const ok = await post(ctx, '/substrate/v1/mutate', frame('default'), await inviter(ctx));
+    expect(jsonBody<{ errors?: unknown[] }>(ok).errors ?? []).toHaveLength(0);
+    expect(await invites(ctx)).toHaveLength(1);
+  });
+});
+
 const NAMED = 'repo-claude@host-a';
 
 /** Seeds a Key row holding `kid`, live unless `revoked`. */

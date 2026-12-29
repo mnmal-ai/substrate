@@ -222,7 +222,7 @@ export async function registerCoreRoutes(args: CoreRoutesArgs): Promise<{
       'admin'
     )
   );
-  // §5.12: admin-gated invite mint + public rate-limited register.
+  // §5.12: policy-gated invite mint + public rate-limited register.
   // `/register` bypasses auth entirely — access control IS the invite. The
   // rate limiter lives until `stop()`; tests may inject their own.
   const rateLimiter =
@@ -241,7 +241,8 @@ export async function registerCoreRoutes(args: CoreRoutesArgs): Promise<{
         trustedProxies,
         ...(adminCapability !== undefined ? { adminCapability } : {})
       }),
-      'admin'
+      // The Invite policy decides who may mint: an admin, or a `substrate.invite` holder.
+      'mutate'
     )
   );
   // Admin-gated key list / registration / revoke-update. Registration writes

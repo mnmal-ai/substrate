@@ -1,9 +1,11 @@
 /**
- * POST /substrate/v1/_system/invites — admin-gated invite mint.
+ * POST /substrate/v1/_system/invites — invite mint, for an admin or a holder
+ * of `substrate.invite` on `_system`.
  *
  * Mints a Invite row with a server-generated 32-byte base64url code.
- * Dispatched through the engine's `createInvite` mutation so the
- * resolver-level admin policy applies on top of the route-level `admin` gate.
+ * Dispatched through the engine's `createInvite` mutation, whose policy and
+ * interceptor decide who may mint and how wide; the route gate only asks for
+ * `mutate`.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -92,9 +94,8 @@ export function invitesRoute(engine: Engine, opts: KeysRouteOptions): HttpHandle
     if (b.allowAdmin === true) params.allowAdmin = true;
     if (b.kid !== undefined) params.kid = b.kid;
 
-    // Dispatch through the engine so the admin-gate policy on the mutation
-    // still applies — the route-cap map adds an extra `admin` layer upstream
-    // but the resolver policy is the hard invariant.
+    // Dispatch through the engine: the policy on the mutation is what
+    // authorises the mint.
     const envelope = await engine.mutate({
       frame: {
         [`${SYSTEM_NAMESPACE}/createInvite`]: {
