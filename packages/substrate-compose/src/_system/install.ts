@@ -895,52 +895,70 @@ export async function installSystemNamespace(
     return true;
   };
   const inviteInterceptors: Record<string, (base: AutoCrudResolver) => AutoCrudResolver> = {
-    createInvite: (base) => async (ctx: RequestContext, args: ResolverArgs) => {
-      const { allowAdmin, ...params } = args.params ?? {};
-      assertInviteGrant(params, allowAdmin);
-      const delegated = assertDelegatedInvite(ctx, params, allowAdmin);
-      if (params.kid != null) {
-        const problem = kidProblem(params.kid);
-        if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
-        const holders = (
-          delegated
-            ? (await (args.dataset ?? opts.dataset).read(KEY_TYPE, { includeDeleted: true })).rows
-            : await keysFor(args)
-        ).filter((r) => r.kid === params.kid);
-        // Redeeming would be refused, so the invite is not minted.
-        if (holders.some(isLive)) {
-          throw new ResolverFrameError(
-            'kid_already_live',
-            `kid '${String(params.kid)}' is already registered and live — rotate or revoke it before inviting it`
-          );
+    // Under the key-write lock, so the kid checks below hold against a
+    // concurrent mint or key write.
+    createInvite: (base) =>
+      lockedKeyWrite(async (ctx: RequestContext, args: ResolverArgs) => {
+        const { allowAdmin, ...params } = args.params ?? {};
+        assertInviteGrant(params, allowAdmin);
+        const delegated = assertDelegatedInvite(ctx, params, allowAdmin);
+        if (params.kid != null) {
+          const problem = kidProblem(params.kid);
+          if (problem !== null) throw new ResolverFrameError(problem.code, problem.message);
+          const holders = (
+            delegated
+              ? (await (args.dataset ?? opts.dataset).read(KEY_TYPE, { includeDeleted: true })).rows
+              : await keysFor(args)
+          ).filter((r) => r.kid === params.kid);
+          // Redeeming would be refused, so the invite is not minted.
+          if (holders.some(isLive)) {
+            throw new ResolverFrameError(
+              'kid_already_live',
+              `kid '${String(params.kid)}' is already registered and live — rotate or revoke it before inviting it`
+            );
+          }
+          // A name that a key once held carries that key's history; only an admin reissues it.
+          if (delegated && holders.length > 0) {
+            throw new ResolverFrameError(
+              'invite_exceeds_grant',
+              `kid '${String(params.kid)}' has been registered before; only a key with '${adminCapability}' may reissue it`
+            );
+          }
+          // A second invite for the kid would outlive the first one's key being revoked.
+          if (delegated) {
+            const pending = (await (args.dataset ?? opts.dataset).read(INVITE_TYPE, {})).rows.some(
+              (r) =>
+                r.kid === params.kid &&
+                r.consumedAt == null &&
+                new Date(r.expiresAt as string | Date).getTime() > ctx.now.getTime()
+            );
+            if (pending) {
+              throw new ResolverFrameError(
+                'kid_invite_pending',
+                `kid '${String(params.kid)}' already has an unredeemed invite; wait for it to expire, or have a key with '${adminCapability}' delete it`
+              );
+            }
+          }
         }
-        // A name that a key once held carries that key's history; only an admin reissues it.
-        if (delegated && holders.length > 0) {
-          throw new ResolverFrameError(
-            'invite_exceeds_grant',
-            `kid '${String(params.kid)}' has been registered before; only a key with '${adminCapability}' may reissue it`
-          );
+        const result = await base(ctx, { ...args, params });
+        const inviteId = extractIdForInvalidation(result);
+        if (inviteId !== null) {
+          await emitAuditInTx(ctx, args, {
+            actorKid: resolveActorKid(ctx),
+            kind: 'invite_created',
+            targetKid: inviteId,
+            clientIp: ctx.clientIp,
+            details: {
+              capabilities: params.capabilities,
+              namespaces: params.namespaces,
+              expiresAt: params.expiresAt,
+              ...(params.kid != null ? { kid: params.kid } : {})
+            },
+            now: ctx.now
+          });
         }
-      }
-      const result = await base(ctx, { ...args, params });
-      const inviteId = extractIdForInvalidation(result);
-      if (inviteId !== null) {
-        await emitAuditInTx(ctx, args, {
-          actorKid: resolveActorKid(ctx),
-          kind: 'invite_created',
-          targetKid: inviteId,
-          clientIp: ctx.clientIp,
-          details: {
-            capabilities: params.capabilities,
-            namespaces: params.namespaces,
-            expiresAt: params.expiresAt,
-            ...(params.kid != null ? { kid: params.kid } : {})
-          },
-          now: ctx.now
-        });
-      }
-      return result;
-    },
+        return result;
+      }),
     updateInvite: (base) => async (ctx: RequestContext, args: ResolverArgs) => {
       const { allowAdmin, ...params } = args.params ?? {};
       // An invite's name is fixed at mint.

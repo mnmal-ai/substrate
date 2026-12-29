@@ -110,7 +110,8 @@ export function invitesRoute(engine: Engine, opts: KeysRouteOptions): HttpHandle
     if (envelope.errors !== undefined && envelope.errors.length > 0) {
       const first = envelope.errors[0];
       const code = first?.code ?? 'internal_error';
-      const status = code === 'kid_already_live' ? 409 : refusalStatus(code);
+      const status =
+        code === 'kid_already_live' || code === 'kid_invite_pending' ? 409 : refusalStatus(code);
       return jsonResponse(status, {
         code,
         message: first?.message ?? 'invite creation failed'

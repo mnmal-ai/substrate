@@ -367,6 +367,35 @@ describe('POST /substrate/v1/_system/invites — a substrate.invite key without 
     expect((await postAdmin(ctx, INVITES, body)).status).toBe(201);
   });
 
+  it('one unredeemed invite per kid: a second is 409 until the first is redeemed, then 403', async () => {
+    ctx = await mkServer();
+    const headers = await inviter(ctx);
+    const body = { namespaces: ['default'], capabilities: ['read'], kid: 'twice@host-a' };
+    const first = await post(ctx, INVITES, body, headers);
+    expect(first.status).toBe(201);
+    const second = await post(ctx, INVITES, body, headers);
+    expect(second.status).toBe(409);
+    expect(jsonBody<{ code: string }>(second).code).toBe('kid_invite_pending');
+
+    const redeemed = await post(ctx, '/substrate/v1/_system/register', {
+      code: jsonBody<{ code: string }>(first).code,
+      publicKey: edPem().publicKeyPem,
+      keyName: 'twice',
+      algorithm: 'EdDSA'
+    });
+    expect(redeemed.status, bodyToString(redeemed)).toBe(201);
+    const revoked = await ctx.server.inject({
+      method: 'PATCH',
+      path: '/substrate/v1/_system/keys',
+      headers: { authorization: `Bearer ${adminToken()}`, 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify({ kid: 'twice@host-a', revoke: true }))
+    });
+    expect(revoked.status).toBe(200);
+    const third = await post(ctx, INVITES, body, headers);
+    expect(third.status).toBe(403);
+    expect(await invites(ctx)).toHaveLength(1);
+  });
+
   it('_system mutate without the capability → 403', async () => {
     ctx = await mkServer();
     const res = await post(
