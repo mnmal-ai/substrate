@@ -488,19 +488,24 @@ describe('POST /substrate/v1/_system/invites — a substrate.invite key without 
 
 const NAMED = 'repo-claude@host-a';
 
-/** Seeds a Key row holding `kid`, live unless `revoked`. */
+/** Seeds a Key row holding `kid`, live unless `revoked`; a revoked one is a minute old. */
 async function seedKey(ctx: Ctx, kid: string, revoked = false): Promise<void> {
-  await ctx.substrateDataset.write(KEY_TYPE, [
-    {
-      kid,
-      name: kid,
-      algorithm: 'EdDSA',
-      publicKey: edPem().publicKeyPem,
-      namespaces: 'default',
-      capabilities: 'read',
-      revokedAt: revoked ? new Date() : null
-    }
-  ]);
+  const at = new Date(Date.now() - (revoked ? 60_000 : 0));
+  await ctx.substrateDataset.write(
+    KEY_TYPE,
+    [
+      {
+        kid,
+        name: kid,
+        algorithm: 'EdDSA',
+        publicKey: edPem().publicKeyPem,
+        namespaces: 'default',
+        capabilities: 'read',
+        revokedAt: revoked ? at : null
+      }
+    ],
+    { identity: { kind: 'system', id: 'test' }, now: at }
+  );
 }
 
 describe('POST /substrate/v1/_system/invites — a named invite', () => {
@@ -979,7 +984,7 @@ describe('POST /substrate/v1/_system/register — a named invite', () => {
     expect(queryRes.status).toBe(200);
   });
 
-  it('whose kid is now live → 409 kid_already_live; the invite stays unconsumed; it redeems once that key is revoked', async () => {
+  it('whose kid is now live → 409 kid_already_live; the invite stays unconsumed; once that key is revoked → 409 invite_superseded', async () => {
     ctx = await mkServer();
     const code = await named(ctx);
     await seedKey(ctx, NAMED); // registered by hand after the mint
@@ -990,8 +995,40 @@ describe('POST /substrate/v1/_system/register — a named invite', () => {
     expect(await liveKeys(ctx, NAMED)).toHaveLength(1);
 
     expect((await revoke(ctx, NAMED)).status).toBe(200);
-    expect((await redeem(ctx, code)).status).toBe(201);
-    expect(await liveKeys(ctx, NAMED)).toHaveLength(1);
+    const late = await redeem(ctx, code);
+    expect(late.status).toBe(409);
+    expect(jsonBody<{ code: string }>(late).code).toBe('invite_superseded');
+    expect((await invite(ctx, code))?.consumedAt ?? null).toBeNull();
+    expect(await liveKeys(ctx, NAMED)).toHaveLength(0);
+  });
+
+  it('two invites for one kid: after the first is redeemed and its key revoked, the second → 409 invite_superseded', async () => {
+    ctx = await mkServer();
+    const [first, second] = [await named(ctx), await named(ctx)];
+    expect((await redeem(ctx, first)).status).toBe(201);
+    expect((await revoke(ctx, NAMED)).status).toBe(200);
+    const res = await redeem(ctx, second);
+    expect(res.status).toBe(409);
+    expect(jsonBody<{ code: string }>(res).code).toBe('invite_superseded');
+    expect(await liveKeys(ctx, NAMED)).toHaveLength(0);
+
+    // A fresh invite, minted after the revoke, reissues the kid.
+    await new Promise((r) => setTimeout(r, 5));
+    expect((await redeem(ctx, await named(ctx))).status).toBe(201);
+  });
+
+  it('a revoked key brought back in place after the mint, then revoked again → 409 invite_superseded', async () => {
+    ctx = await mkServer();
+    await seedKey(ctx, NAMED, true);
+    const code = await named(ctx);
+    // Same row, so its creation time still predates the mint.
+    const row = (await ctx.substrateDataset.read(KEY_TYPE, { where: { kid: { eq: NAMED } } }))
+      .rows[0];
+    await ctx.substrateDataset.write(KEY_TYPE, [{ ...row, revokedAt: null }]);
+    await ctx.substrateDataset.write(KEY_TYPE, [{ ...row, revokedAt: new Date() }]);
+    const res = await redeem(ctx, code);
+    expect(res.status).toBe(409);
+    expect(jsonBody<{ code: string }>(res).code).toBe('invite_superseded');
   });
 
   it('whose kid is held only by a revoked key → 201', async () => {

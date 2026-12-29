@@ -158,17 +158,32 @@ export function registerRoute(
     // Otherwise 16 random bytes → a 22-char base64url kid; collisions are negligible.
     const named = typeof invite.kid === 'string' && invite.kid.length > 0 ? invite.kid : null;
     const kid = named ?? base64Url(randomBytes(16));
-    const kidLive = async (ds: Dataset): Promise<boolean> =>
-      (await ds.read(KEY_TYPE, { where: { kid: { eq: kid } } })).rows.some(
-        (r) => r.revokedAt == null
-      );
+    const kidKeys = async (ds: Dataset): Promise<Array<Record<string, unknown>>> =>
+      (await ds.read(KEY_TYPE, { where: { kid: { eq: kid } }, includeDeleted: true })).rows;
+    const live = (r: Record<string, unknown>): boolean =>
+      r.revokedAt == null && r._deletedAt == null;
+    // A named invite stands for the kid as it was at mint, when no key for it was live. A key
+    // row created, changed, revoked or deleted since then means the name has been used. Written
+    // so an unreadable time on either side counts as used.
+    const mintedAt = stampMs((invite._metadata as { createdAt?: unknown } | undefined)?.createdAt);
+    const superseded = (keys: Array<Record<string, unknown>>): boolean =>
+      keys.some((r) => !(lastTouchedMs(r) < mintedAt));
+    const inviteSuperseded = (): SubstrateResponse =>
+      jsonResponse(409, {
+        code: 'invite_superseded',
+        message: `a key was registered for kid '${kid}' after this invite was minted, so the invite no longer redeems — the operator must mint a new one`
+      });
     const kidTaken = (): SubstrateResponse =>
       jsonResponse(409, {
         code: 'kid_already_live',
         message: `this invite is for kid '${kid}', which is already registered and live — the operator must revoke that key, or mint an invite for another kid`
       });
-    // Refused before the invite is consumed, so it redeems once the kid is free.
-    if (named !== null && (await kidLive(dataset))) return kidTaken();
+    if (named !== null) {
+      const keys = await kidKeys(dataset);
+      // Refused before the invite is consumed.
+      if (keys.some(live)) return kidTaken();
+      if (superseded(keys)) return inviteSuperseded();
+    }
     const createdAt = now();
 
     const inviteNamespacesRaw = invite.namespaces;
@@ -196,7 +211,11 @@ export function registerRoute(
         if (inviteExpired(consumed.row, now())) throw new InviteExpiredError();
         // Two invites can name one kid. Memory runs a transaction body in one piece, so
         // this read is the guard there; pg's live-kid unique index refuses the write below.
-        if (named !== null && (await kidLive(tx))) throw new KidTakenError();
+        if (named !== null) {
+          const keys = await kidKeys(tx);
+          if (keys.some(live)) throw new KidTakenError();
+          if (superseded(keys)) throw new InviteSupersededError();
+        }
 
         // Raw dataset write, bypassing the admin policy on `createKey`
         // by design: the invite is the access control. `{ identity, now }`
@@ -242,6 +261,7 @@ export function registerRoute(
         });
       }
       if (err instanceof InviteExpiredError) return expired();
+      if (err instanceof InviteSupersededError) return inviteSuperseded();
       if (
         err instanceof KidTakenError ||
         (named !== null && (err as { code?: unknown } | null)?.code === 'unique_violation')
@@ -283,6 +303,28 @@ class InviteExpiredError extends Error {
   constructor() {
     super('invite expired');
   }
+}
+
+/** Aborts the register tx when a key was registered for the invite's kid after the mint. */
+class InviteSupersededError extends Error {
+  override readonly name = 'InviteSupersededError';
+  constructor() {
+    super('invite superseded');
+  }
+}
+
+/** A stored time in ms, or NaN when it is missing or unreadable. */
+function stampMs(at: unknown): number {
+  return at instanceof Date ? at.getTime() : typeof at === 'string' ? Date.parse(at) : Number.NaN;
+}
+
+/** The latest of a key row's created, updated, revoked and deleted times, or NaN with none. */
+function lastTouchedMs(row: Record<string, unknown>): number {
+  const meta = row._metadata as { createdAt?: unknown; updatedAt?: unknown } | undefined;
+  const stamps = [meta?.createdAt, meta?.updatedAt, row.revokedAt, row._deletedAt]
+    .map(stampMs)
+    .filter((n) => !Number.isNaN(n));
+  return stamps.length === 0 ? Number.NaN : Math.max(...stamps);
 }
 
 /** Sentinel that aborts the register tx on a lost race; surfaces as a 409. */

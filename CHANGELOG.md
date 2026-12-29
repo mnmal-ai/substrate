@@ -2,6 +2,12 @@
 
 Releases before 1.0.0-alpha.21 are recorded only in their GitHub release notes.
 
+## Unreleased
+
+### Changed
+
+- **A named invite stops redeeming once a key has been registered for its kid after the mint.** `/register` only checked that the kid was not live, so an older invite for a kid redeemed again after that kid's key was revoked: with two invites for one kid, revoking the first one's key let the second bring the kid back. Such an invite is now refused 409 `invite_superseded` and stays unconsumed; mint a new invite to reissue the kid. An invite minted after the last key for its kid was registered redeems as before.
+
 ## 1.3.8 (2026-12-28)
 
 ### Added
