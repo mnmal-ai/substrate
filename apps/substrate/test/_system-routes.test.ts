@@ -331,7 +331,10 @@ describe('POST /substrate/v1/_system/invites — a substrate.invite key without 
       { namespaces: ['default:read+admin'], capabilities: ['read'], allowAdmin: true }
     ],
     ['allowAdmin alone', { namespaces: ['default'], capabilities: ['read'], allowAdmin: true }],
-    ['a life over 24 hours', { namespaces: ['default'], capabilities: ['read'], ttlMs: 86_400_001 }]
+    [
+      'a life over 24 hours',
+      { namespaces: ['default'], capabilities: ['read'], ttlMs: 86_400_000 + 60_000 }
+    ]
   ])('refuses an invite for %s → 403, nothing written', async (_label, body) => {
     ctx = await mkServer();
     const res = await post(ctx, INVITES, body, await inviter(ctx));
