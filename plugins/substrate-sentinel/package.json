@@ -1,6 +1,6 @@
 {
   "name": "@mnmal-ai/substrate-sentinel",
-  "version": "1.3.8",
+  "version": "1.3.9",
   "description": "Substrate coordinator plugin: registry for dynamic bridge discovery.",
   "license": "Apache-2.0",
   "repository": {
